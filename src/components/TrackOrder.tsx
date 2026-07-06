@@ -7,9 +7,83 @@ import React, { useState, useEffect } from 'react';
 import { 
   Search, MapPin, Calendar, Clock, DollarSign, Package, CheckCircle, 
   CreditCard, ShoppingBag, Truck, CheckCheck, Copy, Share2, UploadCloud, FileText, Check, ExternalLink,
-  Receipt, Printer, MessageSquare
+  Receipt, Printer, MessageSquare, Info
 } from 'lucide-react';
 import { TrackingStatus, statusLabels, categoryLabels } from '../types';
+
+const STATUS_ORDER = [
+  TrackingStatus.WAITING_FOR_PAYMENT,
+  TrackingStatus.PAID,
+  TrackingStatus.ORDERED,
+  TrackingStatus.IN_TRANSIT,
+  TrackingStatus.ARRIVED_IN_INDONESIA,
+  TrackingStatus.SHIPPED,
+  TrackingStatus.COMPLETED,
+];
+
+const STATUS_METADATA = [
+  {
+    status: TrackingStatus.WAITING_FOR_PAYMENT,
+    label: 'Menunggu Pembayaran',
+    est: 'Konfirmasi setelah transfer',
+    icon: CreditCard,
+  },
+  {
+    status: TrackingStatus.PAID,
+    label: 'Pembayaran Diterima',
+    est: 'Verifikasi dalam 1-12 jam',
+    icon: CheckCircle,
+  },
+  {
+    status: TrackingStatus.ORDERED,
+    label: 'Dipesan Shopper',
+    est: 'Diproses dalam 1-3 hari',
+    icon: ShoppingBag,
+  },
+  {
+    status: TrackingStatus.IN_TRANSIT,
+    label: 'Dalam Transit',
+    est: 'Kargo udara: 7-14 hari kerja',
+    icon: Truck,
+  },
+  {
+    status: TrackingStatus.ARRIVED_IN_INDONESIA,
+    label: 'Tiba di Indonesia',
+    est: 'Bea Cukai & Sortir: 2-4 hari',
+    icon: MapPin,
+  },
+  {
+    status: TrackingStatus.SHIPPED,
+    label: 'Sedang Dikirim',
+    est: 'Kurir lokal: 1-3 hari kerja',
+    icon: Package,
+  },
+  {
+    status: TrackingStatus.COMPLETED,
+    label: 'Pesanan Selesai',
+    est: 'Tiba di tangan Anda',
+    icon: CheckCheck,
+  },
+];
+
+const formatIndonesianDate = (isoString: string) => {
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return isoString;
+    const months = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
+    const day = d.getDate();
+    const month = months[d.getMonth()];
+    const year = d.getFullYear();
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    return `${day} ${month} ${year}, ${hours}:${minutes}`;
+  } catch (e) {
+    return isoString;
+  }
+};
 
 interface OrderTimelineProps {
   orderCode: string;
@@ -367,335 +441,469 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
       )}
 
       {/* Tracking Data results */}
-      {orderData && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 animate-fade-in">
-          
-          {/* Order Details Column */}
-          <div className="md:col-span-1 space-y-6">
-            <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between">
-              <div>
-                <div className="flex justify-between items-start mb-6">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold tracking-widest text-pink-400 font-mono">Referensi Pesanan</span>
-                    <div className="flex items-center gap-1.5 mt-0.5">
-                      <h3 className="text-xl font-bold text-slate-800 tracking-wider font-mono">{orderData.order.order_code}</h3>
-                      <button
-                        id="copy-track-code-btn"
-                        type="button"
-                        onClick={() => handleCopyTrackCode(orderData.order.order_code)}
-                        className={`p-1 text-slate-450 hover:text-pink-500 hover:bg-pink-50 rounded-lg transition-all cursor-pointer`}
-                        title="Salin Kode Lacak"
-                      >
-                        {copiedTrackCode ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-                  </div>
-                  <span className="text-xs bg-pink-50 text-pink-600 border border-pink-100 px-3 py-1 rounded-full font-semibold">
-                    {statusLabels[orderData.order.status as TrackingStatus] || orderData.order.status}
-                  </span>
-                </div>
+      {orderData && (() => {
+        const currentStatus = orderData.order.status as TrackingStatus;
+        const currentIndex = STATUS_ORDER.indexOf(currentStatus) !== -1 
+          ? STATUS_ORDER.indexOf(currentStatus) 
+          : 0;
 
-                <div className="space-y-4 border-t border-slate-50 pt-4 text-slate-700">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Nama Klien</span>
-                    <p className="text-sm font-medium">{orderData.order.customer_name}</p>
-                  </div>
-
-                  <div>
-                    <span className="text-[10px] uppercase font-bold tracking-widest text-slate-405 block mb-1 font-mono">Nomor WhatsApp</span>
-                    <p className="text-sm font-light text-xs text-slate-500">+{orderData.order.whatsapp}</p>
-                  </div>
-
-                  <div>
-                    <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Koleksi Pilihan</span>
-                    <p className="text-sm font-medium text-slate-800">{orderData.order.product}</p>
-                    <p className="text-xs font-light text-slate-400 mt-0.5">Jumlah: {orderData.order.quantity} buah</p>
-                  </div>
-
-                  {orderData.order.notes && (
-                    <div>
-                      <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Catatan Khas Kurasi</span>
-                      <p className="text-xs font-light italic bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-slate-500">
-                        "{orderData.order.notes}"
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-slate-50 pt-5 mt-6 flex flex-col gap-3">
-                <div>
-                  <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Total Transaksi</span>
-                  <p className="text-2xl font-semibold text-rose-500 tracking-wide font-mono">
-                    Rp {orderData.order.total_price.toLocaleString('id-ID')}
-                  </p>
-                  <p className="text-[10px] font-light text-slate-400 mt-1">
-                    Dipesan tanggal: {new Date(orderData.order.created_at).toLocaleDateString('id-ID', {
-                      day: 'numeric',
-                      month: 'long',
-                      year: 'numeric'
-                    })}
-                  </p>
-                </div>
-
-                <button
-                  id="view-struk-belanja-btn"
-                  type="button"
-                  onClick={() => setShowInvoiceModal(true)}
-                  className="w-full flex items-center justify-center gap-1.5 py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs active:scale-98"
-                >
-                  <Receipt className="w-3.5 h-3.5 text-pink-500" /> Lihat Struk / Invoice
-                </button>
-              </div>
-            </div>
-
-            {/* WA Sharing Action Item */}
-            <div className="bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-2xl p-6 shadow-sm">
-              <h5 className="font-semibold text-sm mb-1 flex items-center gap-1.5 leading-snug">
-                <Share2 className="w-4 h-4 text-white" /> Bagikan info preorder
-              </h5>
-              <p className="text-[11px] text-pink-100 font-light mb-4 leading-relaxed">
-                Bagikan kode pelacakan dan status perolehan Anda ke teman atau keluarga Anda secara instan di WhatsApp.
-              </p>
-              <button 
-                id="share-order-wa-btn"
-                onClick={handleShareOrder}
-                className="w-full flex items-center justify-center gap-2 bg-white text-rose-500 hover:bg-neutral-50 active:scale-98 transition-all py-3 rounded-xl font-bold text-xs uppercase tracking-wider cursor-pointer shadow-sm"
-              >
-                <ExternalLink className="w-3.5 h-3.5" /> Bagikan Pesanan
-              </button>
-            </div>
-          </div>
-
-          {/* Timeline & Custom Note Tracking Column */}
-          <div className="md:col-span-2 space-y-6">
-            <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm">
-              <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
-                <Clock className="w-4 h-4 text-pink-400" /> Garis Waktu Pengiriman
+        return (
+          <div className="space-y-8 animate-fade-in">
+            {/* Visual Stepper Section */}
+            <div className="bg-white border border-pink-50/60 rounded-3xl p-6 md:p-8 shadow-sm">
+              <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-8 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-pink-400" /> Progres Pelacakan Pesanan
               </h4>
 
-              <div className="relative pl-6 border-l-2 border-pink-100 space-y-8 pb-4">
-                {orderData.history.map((step: any, index: number) => {
-                  const nodeInfo = getStatusNode(step.status as TrackingStatus);
-                  const isLatest = index === orderData.history.length - 1;
-                  
-                  return (
-                    <div key={step.id || index} className="relative group animate-fade-in">
-                      {/* Ring dot marker on the line */}
-                      <div className={`absolute -left-[33px] top-1 w-4 h-4 rounded-full border-2 border-white ${nodeInfo.dotColor} shadow-md`}></div>
-                      
-                      <div className={`p-4 rounded-xl border transition-all duration-300 ${isLatest ? 'bg-gradient-to-r from-pink-50/40 to-transparent border-pink-100 shadow-sm' : 'bg-transparent border-slate-50 hover:bg-slate-50/50'}`}>
-                        <div className="flex items-start md:items-center justify-between gap-4 flex-col md:flex-row mb-2">
-                          <div className="flex items-center gap-2.5">
-                            <div className={`p-1.5 rounded-lg border ${nodeInfo.color}`}>
-                              {nodeInfo.icon}
-                            </div>
-                            <span className="font-semibold text-slate-800 text-sm tracking-wide">
-                              {nodeInfo.title}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 bg-slate-50 px-2 py-1 rounded font-mono">
-                            {new Date(step.updated_at).toLocaleString('id-ID', {
-                              day: 'numeric',
-                              month: 'short',
-                              hour: '2-digit',
-                              minute: '2-digit'
-                            })}
+              {/* Desktop Horizontal Stepper */}
+              <div className="hidden md:block relative pb-4">
+                {/* Background active tracking line */}
+                <div className="absolute top-5 left-[7.14%] right-[7.14%] h-1 bg-slate-100 rounded-full">
+                  <div 
+                    className="h-full bg-gradient-to-r from-pink-400 to-pink-500 rounded-full transition-all duration-700 ease-out"
+                    style={{ width: `${(currentIndex / (STATUS_ORDER.length - 1)) * 100}%` }}
+                  ></div>
+                </div>
+
+                <div className="flex justify-between items-start relative z-10">
+                  {STATUS_METADATA.map((meta, idx) => {
+                    const isCompleted = idx < currentIndex;
+                    const isActive = idx === currentIndex;
+                    const isUpcoming = idx > currentIndex;
+                    const IconComponent = meta.icon;
+
+                    return (
+                      <div key={meta.status} className="flex-1 flex flex-col items-center text-center">
+                        {/* Circle Wrapper */}
+                        <div 
+                          className={`w-10 h-10 rounded-full flex items-center justify-center border-2 transition-all duration-500 shadow-sm ${
+                            isCompleted 
+                              ? 'bg-emerald-500 border-emerald-500 text-white' 
+                              : isActive 
+                                ? 'bg-gradient-to-br from-pink-500 to-rose-500 border-pink-400 text-white ring-4 ring-pink-100 animate-pulse-slow' 
+                                : 'bg-white border-slate-200 text-slate-400'
+                          }`}
+                        >
+                          {isCompleted ? (
+                            <Check className="w-5 h-5 stroke-[3]" />
+                          ) : (
+                            <IconComponent className="w-4.5 h-4.5" />
+                          )}
+                        </div>
+
+                        {/* Label */}
+                        <span className={`text-[11px] font-bold mt-3 leading-tight transition-colors duration-300 max-w-[110px] ${
+                          isActive 
+                            ? 'text-pink-600 font-extrabold' 
+                            : isCompleted 
+                              ? 'text-slate-700 font-semibold' 
+                              : 'text-slate-400 font-medium'
+                        }`}>
+                          {meta.label}
+                        </span>
+
+                        {/* Estimation */}
+                        <span className="text-[9px] text-slate-400 font-light mt-1 max-w-[95px] leading-normal font-sans">
+                          {meta.est}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Mobile Vertical Stepper */}
+              <div className="block md:hidden relative pl-4 py-2">
+                {/* Background line */}
+                <div className="absolute left-[15px] top-4 bottom-4 w-1 bg-slate-100 rounded-full">
+                  <div 
+                    className="w-1 bg-pink-400 rounded-full transition-all duration-700 ease-out"
+                    style={{ height: `${(currentIndex / (STATUS_ORDER.length - 1)) * 100}%` }}
+                  ></div>
+                </div>
+
+                <div className="flex flex-col gap-6">
+                  {STATUS_METADATA.map((meta, idx) => {
+                    const isCompleted = idx < currentIndex;
+                    const isActive = idx === currentIndex;
+                    const isUpcoming = idx > currentIndex;
+                    const IconComponent = meta.icon;
+
+                    return (
+                      <div key={meta.status} className="flex items-start gap-4 relative z-10">
+                        {/* Stepper Circle */}
+                        <div 
+                          className={`w-8 h-8 rounded-full flex items-center justify-center border-2 shrink-0 transition-all duration-500 shadow-sm ${
+                            isCompleted 
+                              ? 'bg-emerald-500 border-emerald-500 text-white' 
+                              : isActive 
+                                ? 'bg-gradient-to-br from-pink-500 to-rose-500 border-pink-400 text-white ring-4 ring-pink-100' 
+                                : 'bg-white border-slate-200 text-slate-400'
+                          }`}
+                        >
+                          {isCompleted ? (
+                            <Check className="w-4 h-4 stroke-[3]" />
+                          ) : (
+                            <IconComponent className="w-3.5 h-3.5" />
+                          )}
+                        </div>
+
+                        {/* Content */}
+                        <div className="flex flex-col pt-0.5">
+                          <span className={`text-xs font-bold leading-tight ${
+                            isActive 
+                              ? 'text-pink-600 font-extrabold' 
+                              : isCompleted 
+                                ? 'text-slate-700 font-semibold' 
+                                : 'text-slate-400 font-medium'
+                          }`}>
+                            {meta.label}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-light mt-0.5 font-sans">
+                            {meta.est}
                           </span>
                         </div>
-                        <p className="text-xs font-light text-slate-500 leading-relaxed md:pl-10">
-                          {nodeInfo.desc}
-                        </p>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Logistics tracking details (Resi & live note) inside "Sistem Notifikasi Alur Logistik Detail" */}
-              {(orderData.order.resi_number || orderData.order.admin_notes) && (
-                <div className="mt-6 border-t border-slate-100 pt-6 space-y-4">
-                  {orderData.order.resi_number && (
-                    <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5 font-mono">Nomor Resi Domestik</span>
-                        <p className="text-xs font-light text-slate-500">Nomor pelacakan resmi untuk pengiriman kurir lokal Anda:</p>
-                        <p className="font-mono text-sm font-semibold text-slate-850 tracking-wider mt-1">{orderData.order.resi_number}</p>
-                      </div>
-                      <button
-                        id="copy-resi-btn"
-                        type="button"
-                        onClick={() => handleCopyResi(orderData.order.resi_number)}
-                        className={`flex items-center justify-center gap-1.5 px-4 py-2 cursor-pointer border rounded-full text-xs font-semibold uppercase tracking-wider transition-all shadow-3xs ${copiedResi ? 'bg-emerald-50 border-emerald-200 text-emerald-600' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-                      >
-                        {copiedResi ? (
-                          <><Check className="w-3.5 h-3.5" /> Berhasil Disalin</>
-                        ) : (
-                          <><Copy className="w-3.5 h-3.5" /> Salin Resi</>
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {orderData.order.admin_notes && (
-                    <div className="bg-pink-50/20 border border-pink-100/55 rounded-xl p-4">
-                      <span className="text-[10px] uppercase font-bold tracking-widest text-pink-500 block mb-1 font-mono">Pesan Khusus Tim Sourcing</span>
-                      <p className="text-xs text-slate-600 font-light italic leading-relaxed">
-                        "{orderData.order.admin_notes}"
-                      </p>
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
-              )}
+              </div>
             </div>
 
-            {/* Unggah Bukti Transfer & Payment Guidelines (Dukungan Pembayaran & Unggah Bukti) */}
-            <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm space-y-6">
-              <div>
-                <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-2 flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-pink-400" /> Kemitraan Pembayaran & Konfirmasi
-                </h4>
-                <p className="text-xs font-light text-slate-500 leading-relaxed">
-                  Guna menjamin ketersediaan slot pre-order butik eksklusif Anda, harap lakukan transfer pembayaran penuh ke rekening resmi di bawah ini:
-                </p>
-              </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+              
+              {/* Order Details Column */}
+              <div className="md:col-span-1 space-y-6">
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between">
+                  <div>
+                    <div className="flex justify-between items-start mb-6">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-pink-400 font-mono">Referensi Pesanan</span>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <h3 className="text-xl font-bold text-slate-800 tracking-wider font-mono">{orderData.order.order_code}</h3>
+                          <button
+                            id="copy-track-code-btn"
+                            type="button"
+                            onClick={() => handleCopyTrackCode(orderData.order.order_code)}
+                            className={`p-1 text-slate-450 hover:text-pink-500 hover:bg-pink-50 rounded-lg transition-all cursor-pointer`}
+                            title="Salin Kode Lacak"
+                          >
+                            {copiedTrackCode ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <span className="text-xs bg-pink-50 text-pink-600 border border-pink-100 px-3 py-1 rounded-full font-semibold">
+                        {statusLabels[orderData.order.status as TrackingStatus] || orderData.order.status}
+                      </span>
+                    </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                {/* Bank Coordinates */}
-                <div className="font-mono bg-slate-50 border border-slate-100 rounded-xl p-4 text-slate-700 text-xs space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 tracking-wider font-sans">DETAIL REKENING BCA</p>
-                  <p><strong>Nama Bank:</strong> Bank Central Asia (BCA)</p>
-                  <p><strong>Nomor Rekening:</strong> 3221064061</p>
-                  <p><strong>Atas Nama:</strong> Dony Dwi Ristanto</p>
-                  <p><strong>Jumlah:</strong> <span className="font-semibold text-rose-500 bg-rose-50/50 px-1 rounded">Rp {orderData.order.total_price.toLocaleString('id-ID')}</span></p>
+                    <div className="space-y-4 border-t border-slate-50 pt-4 text-slate-700">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Nama Klien</span>
+                        <p className="text-sm font-medium">{orderData.order.customer_name}</p>
+                      </div>
+
+                      <div>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-405 block mb-1 font-mono">Nomor WhatsApp</span>
+                        <p className="text-sm font-light text-xs text-slate-500">+{orderData.order.whatsapp}</p>
+                      </div>
+
+                      <div>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Koleksi Pilihan</span>
+                        <p className="text-sm font-medium text-slate-800">{orderData.order.product}</p>
+                        <p className="text-xs font-light text-slate-400 mt-0.5">Jumlah: {orderData.order.quantity} buah</p>
+                      </div>
+
+                      {orderData.order.notes && (
+                        <div>
+                          <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Catatan Khas Kurasi</span>
+                          <p className="text-xs font-light italic bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-slate-500">
+                            "{orderData.order.notes}"
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-50 pt-5 mt-6 flex flex-col gap-3">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Total Transaksi</span>
+                      <p className="text-2xl font-semibold text-rose-500 tracking-wide font-mono">
+                        Rp {orderData.order.total_price.toLocaleString('id-ID')}
+                      </p>
+                      <p className="text-[10px] font-light text-slate-404 mt-1">
+                        Dipesan tanggal: {formatIndonesianDate(orderData.order.created_at)}
+                      </p>
+                    </div>
+
+                    <button
+                      id="view-struk-belanja-btn"
+                      type="button"
+                      onClick={() => setShowInvoiceModal(true)}
+                      className="w-full flex items-center justify-center gap-1.5 py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs active:scale-98"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-pink-500" /> Lihat Struk / Invoice
+                    </button>
+                  </div>
                 </div>
 
-                {/* Upload Section */}
-                <div className="flex flex-col justify-center">
-                  {orderData.order.payment_receipt ? (
-                    <div className="bg-emerald-50/30 border border-emerald-100 rounded-xl p-4 text-center space-y-2.5">
-                      <div className="flex items-center justify-center gap-1.5 text-emerald-600 font-semibold text-xs mb-1">
-                        <CheckCircle className="w-4 h-4" /> BUKTI TRANSFER TERUNGGAH
-                      </div>
-                      <p className="text-[10px] text-slate-500 font-light">
-                         Snapshot bukti transfer Anda terarsip aman. Tim byDSI Sourcing Hub sedang memverifikasi transaksi.
-                      </p>
-                      
-                      {/* Thumbnail display */}
-                      <div className="relative inline-block group max-w-[120px] mx-auto overflow-hidden rounded-lg border border-slate-100 h-16 w-32 bg-white">
-                        <img 
-                          src={orderData.order.payment_receipt} 
-                          alt="Bukti Transfer Terkirim" 
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover transition-transform group-hover:scale-105 duration-300"
-                        />
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer">
-                          <a href={orderData.order.payment_receipt} target="_blank" rel="noopener noreferrer" className="text-[10px] text-white font-semibold underline">Detail</a>
-                        </div>
-                      </div>
+                {/* WA Sharing Action Item */}
+                <div className="bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-2xl p-6 shadow-sm">
+                  <h5 className="font-semibold text-sm mb-1 flex items-center gap-1.5 leading-snug">
+                    <Share2 className="w-4 h-4 text-white" /> Bagikan info preorder
+                  </h5>
+                  <p className="text-[11px] text-pink-100 font-light mb-4 leading-relaxed">
+                    Bagikan kode pelacakan dan status perolehan Anda ke teman atau keluarga Anda secara instan di WhatsApp.
+                  </p>
+                  <button 
+                    id="share-order-wa-btn"
+                    onClick={handleShareOrder}
+                    className="w-full flex items-center justify-center gap-2 bg-white text-rose-500 hover:bg-neutral-50 active:scale-98 transition-all py-3 rounded-xl font-bold text-xs uppercase tracking-wider cursor-pointer shadow-sm"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Bagikan Pesanan
+                  </button>
+                </div>
+              </div>
 
-                      <div className="pt-2 flex flex-col sm:flex-row gap-2">
-                        <a
-                          href={`https://wa.me/6285649059650?text=${encodeURIComponent(
-                            `Halo Admin Jastip byDSI! 🌸\n\nSaya telah mengunggah bukti transfer pembayaran di website untuk pesanan saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${orderData.order.order_code}\n• *Nama Lengkap :* ${orderData.order.customer_name}\n• *Produk        :* ${orderData.order.product}\n• *Jumlah        :* ${orderData.order.quantity} pcs\n• *Total Tagihan :* Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n──────────────────────\n\nBukti transfer sudah sukses terupload di sistem tracking website. Mohon bantuan Kakak untuk melakukan verifikasi status pesanan saya. Terima kasih banyak! 💕`
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" /> Kirim Bukti ke WA
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => setShowInvoiceModal(true)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-pink-100 hover:bg-pink-200 text-pink-700 rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs active:scale-95 border border-pink-200"
-                        >
-                          <Printer className="w-3.5 h-3.5 text-pink-500" /> Cetak Struk
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <p className="text-[11px] font-semibold text-slate-700">Lampirkan Bukti Transfer Anda:</p>
-                      
-                      <div 
-                        onDragOver={handleDragOver}
-                        onDragLeave={handleDragLeave}
-                        onDrop={handleDrop}
-                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center ${dragOver ? 'border-pink-400 bg-pink-50/20' : receiptFile ? 'border-pink-300 bg-pink-50/5' : 'border-slate-200 hover:border-pink-200'}`}
-                      >
-                        <input
-                          id="payment-receipt-upload"
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={handleReceiptChange}
-                        />
-                        <label htmlFor="payment-receipt-upload" className="w-full h-full block cursor-pointer">
-                          {receiptFile ? (
-                            <div className="space-y-2">
-                              <FileText className="w-5 h-5 text-pink-400 mx-auto animate-bounce" />
-                              <p className="text-[10px] font-medium text-slate-700 truncate max-w-[160px] mx-auto">File Terpilih Siap Dikirim</p>
-                            </div>
-                          ) : (
-                            <div className="space-y-1.5">
-                              <UploadCloud className="w-6 h-6 text-slate-400 mx-auto" />
-                              <p className="text-[10px] font-medium text-slate-600">Seret file atau klik untuk unggah</p>
-                              <p className="text-[9px] text-slate-450 font-light">PNG, JPG, JPEG (Max 5MB)</p>
-                            </div>
-                          )}
-                        </label>
-                      </div>
+              {/* Timeline & Custom Note Tracking Column */}
+              <div className="md:col-span-2 space-y-6">
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm">
+                  <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-pink-400" /> Riwayat Status Pelacakan
+                  </h4>
 
-                      {receiptFile ? (
-                        <div className="flex gap-2">
-                          <button
-                            id="cancel-receipt-btn"
-                            type="button"
-                            onClick={() => setReceiptFile(null)}
-                            className="w-1/3 border border-slate-200 text-slate-500 hover:text-slate-700 py-2 rounded-lg text-[10px] font-semibold uppercase tracking-wider transition-all cursor-pointer"
-                          >
-                            Batal
-                          </button>
-                          <button
-                            id="submit-receipt-btn"
-                            type="button"
-                            onClick={handleReceiptUpload}
-                            disabled={uploadingReceipt}
-                            className="w-2/3 bg-pink-400 hover:bg-pink-500 text-white font-semibold py-2 rounded-lg text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 hover:shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-                          >
-                            {uploadingReceipt ? 'Sedang Mengirim...' : <><Check className="w-3.5 h-3.5" /> Kirim Bukti</>}
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="relative flex py-0.5 items-center">
-                            <div className="flex-grow border-t border-slate-100"></div>
-                            <span className="flex-shrink mx-2.5 text-slate-400 font-mono text-[9px] uppercase tracking-wider">Atau</span>
-                            <div className="flex-grow border-t border-slate-100"></div>
+                  <div className="relative pl-6 border-l-2 border-pink-100 space-y-8 pb-4">
+                    {orderData.history.map((step: any, index: number) => {
+                      const nodeInfo = getStatusNode(step.status as TrackingStatus);
+                      const isLatest = index === orderData.history.length - 1;
+                      
+                      return (
+                        <div key={step.id || index} className="relative group animate-fade-in">
+                          {/* Ring dot marker on the line */}
+                          <div className={`absolute -left-[33px] top-1 w-4 h-4 rounded-full border-2 border-white ${nodeInfo.dotColor} shadow-md`}></div>
+                          
+                          <div className={`p-4 rounded-xl border transition-all duration-300 ${isLatest ? 'bg-gradient-to-r from-pink-50/40 to-transparent border-pink-100 shadow-sm' : 'bg-transparent border-slate-50 hover:bg-slate-50/50'}`}>
+                            <div className="flex items-start md:items-center justify-between gap-4 flex-col md:flex-row mb-2">
+                              <div className="flex items-center gap-2.5">
+                                <div className={`p-1.5 rounded-lg border ${nodeInfo.color}`}>
+                                  {nodeInfo.icon}
+                                </div>
+                                <span className="font-semibold text-slate-800 text-sm tracking-wide">
+                                  {nodeInfo.title}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-slate-500 bg-slate-50 px-2.5 py-1 rounded-full font-mono font-medium">
+                                {formatIndonesianDate(step.updated_at)}
+                              </span>
+                            </div>
+                            <p className="text-xs font-light text-slate-500 leading-relaxed md:pl-10">
+                              {nodeInfo.desc}
+                            </p>
                           </div>
+                        </div>
+                      );
+                    })}
+                  </div>
 
-                          <a
-                            href={`https://wa.me/6285649059650?text=${encodeURIComponent(
-                              `Halo Admin Jastip byDSI! 🌸\n\nSaya ingin mengonfirmasi pembayaran untuk pesanan pre-order saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${orderData.order.order_code}\n• *Nama Lengkap :* ${orderData.order.customer_name}\n• *Produk        :* ${orderData.order.product}\n• *Jumlah        :* ${orderData.order.quantity} pcs\n• *Total Tagihan :* Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n──────────────────────\n\nSaya akan segera melampirkan screenshot bukti transfer transaksi ini ke Bank BCA a/n Dony Dwi Ristanto langsung melalui WhatsApp ini. Terima kasih! 💕`
-                            )}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
+                  {/* Logistics tracking details (Resi & live note) inside "Sistem Notifikasi Alur Logistik Detail" */}
+                  {(orderData.order.resi_number || orderData.order.admin_notes) && (
+                    <div className="mt-6 border-t border-slate-100 pt-6 space-y-4">
+                      {orderData.order.resi_number && (
+                        <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-0.5 font-mono">Nomor Resi Domestik</span>
+                            <p className="text-xs font-light text-slate-500">Nomor pelacakan resmi untuk pengiriman kurir lokal Anda:</p>
+                            <p className="font-mono text-sm font-semibold text-slate-850 tracking-wider mt-1">{orderData.order.resi_number}</p>
+                          </div>
+                          <button
+                            id="copy-resi-btn"
+                            type="button"
+                            onClick={() => handleCopyResi(orderData.order.resi_number)}
+                            className={`flex items-center justify-center gap-1.5 px-4 py-2 cursor-pointer border rounded-full text-xs font-semibold uppercase tracking-wider transition-all shadow-3xs ${copiedResi ? 'bg-emerald-50 border-emerald-200 text-emerald-600' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
                           >
-                            <MessageSquare className="w-3.5 h-3.5" /> Konfirmasi via WhatsApp
-                          </a>
-                        </>
+                            {copiedResi ? (
+                              <><Check className="w-3.5 h-3.5" /> Berhasil Disalin</>
+                            ) : (
+                              <><Copy className="w-3.5 h-3.5" /> Salin Resi</>
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                      {orderData.order.admin_notes && (
+                        <div className="bg-pink-50/20 border border-pink-100/55 rounded-xl p-4">
+                          <span className="text-[10px] uppercase font-bold tracking-widest text-pink-500 block mb-1 font-mono">Pesan Khusus Tim Sourcing</span>
+                          <p className="text-xs text-slate-600 font-light italic leading-relaxed">
+                            "{orderData.order.admin_notes}"
+                          </p>
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
+
+                {/* Unggah Bukti Transfer & Payment Guidelines (Dukungan Pembayaran & Unggah Bukti) */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm space-y-6">
+                  <div>
+                    <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-2 flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-pink-400" /> Kemitraan Pembayaran & Konfirmasi
+                    </h4>
+                    <p className="text-xs font-light text-slate-500 leading-relaxed">
+                      Guna menjamin ketersediaan slot pre-order butik eksklusif Anda, harap lakukan transfer pembayaran penuh ke rekening resmi di bawah ini:
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    {/* Bank Coordinates */}
+                    <div className="font-mono bg-slate-50 border border-slate-100 rounded-xl p-4 text-slate-707 text-xs space-y-1.5">
+                      <p className="text-[10px] font-bold text-slate-400 tracking-wider font-sans">DETAIL REKENING BCA</p>
+                      <p><strong>Nama Bank:</strong> Bank Central Asia (BCA)</p>
+                      <p><strong>Nomor Rekening:</strong> 3221064061</p>
+                      <p><strong>Atas Nama:</strong> Dony Dwi Ristanto</p>
+                      <p><strong>Jumlah:</strong> <span className="font-semibold text-rose-500 bg-rose-50/50 px-1 rounded">Rp {orderData.order.total_price.toLocaleString('id-ID')}</span></p>
+                    </div>
+
+                    {/* Upload Section */}
+                    <div className="flex flex-col justify-center">
+                      {orderData.order.payment_receipt ? (
+                        <div className="bg-emerald-50/30 border border-emerald-100 rounded-xl p-4 text-center space-y-2.5">
+                          {orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+                            <>
+                              <div className="flex items-center justify-center gap-1.5 text-amber-600 font-bold text-xs mb-1 bg-amber-50 py-1.5 px-3 rounded-full border border-amber-100 w-fit mx-auto">
+                                <Info className="w-4 h-4 text-amber-500 animate-pulse" /> BUKTI SEDANG DITINJAU
+                              </div>
+                              <p className="text-[10px] text-slate-500 font-light">
+                                Snapshot bukti transfer Anda terarsip aman. Tim byDSI Sourcing Hub sedang meninjau & memverifikasi transaksi.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex items-center justify-center gap-1.5 text-emerald-700 font-extrabold text-xs mb-1 bg-emerald-100/85 py-1.5 px-3 rounded-full border border-emerald-200 w-fit mx-auto">
+                                <CheckCircle className="w-4 h-4 text-emerald-600" /> BUKTI TRANSFER TERVERIFIKASI
+                              </div>
+                              <p className="text-[10px] text-emerald-600 font-medium">
+                                Terima kasih! Pembayaran Anda telah terverifikasi penuh oleh admin. Pesanan Anda diproses ke tahap berikutnya.
+                              </p>
+                            </>
+                          )}
+                          
+                          {/* Thumbnail display */}
+                          <div className="relative inline-block group max-w-[120px] mx-auto overflow-hidden rounded-lg border border-slate-100 h-16 w-32 bg-white">
+                            <img 
+                              src={orderData.order.payment_receipt} 
+                              alt="Bukti Transfer Terkirim" 
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover transition-transform group-hover:scale-105 duration-300"
+                            />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer">
+                              <a href={orderData.order.payment_receipt} target="_blank" rel="noopener noreferrer" className="text-[10px] text-white font-semibold underline">Detail</a>
+                            </div>
+                          </div>
+
+                          <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                            <a
+                              href={`https://wa.me/6285649059650?text=${encodeURIComponent(
+                                `Halo Admin Jastip byDSI! 🌸\n\nSaya telah mengunggah bukti transfer pembayaran di website untuk pesanan saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${orderData.order.order_code}\n• *Nama Lengkap :* ${orderData.order.customer_name}\n• *Produk        :* ${orderData.order.product}\n• *Jumlah        :* ${orderData.order.quantity} pcs\n• *Total Tagihan :* Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n──────────────────────\n\nBukti transfer sudah sukses terupload di sistem tracking website. Mohon bantuan Kakak untuk melakukan verifikasi status pesanan saya. Terima kasih banyak! 💕`
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" /> Kirim Bukti ke WA
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setShowInvoiceModal(true)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-pink-100 hover:bg-pink-200 text-pink-700 rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs active:scale-95 border border-pink-200"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-pink-500" /> Cetak Struk
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <p className="text-[11px] font-semibold text-slate-700">Lampirkan Bukti Transfer Anda:</p>
+                          
+                          <div 
+                            onDragOver={handleDragOver}
+                            onDragLeave={handleDragLeave}
+                            onDrop={handleDrop}
+                            className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center ${dragOver ? 'border-pink-400 bg-pink-50/20' : receiptFile ? 'border-pink-300 bg-pink-50/5' : 'border-slate-200 hover:border-pink-200'}`}
+                          >
+                            <input
+                              id="payment-receipt-upload"
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={handleReceiptChange}
+                            />
+                            <label htmlFor="payment-receipt-upload" className="w-full h-full block cursor-pointer">
+                              {receiptFile ? (
+                                <div className="space-y-2">
+                                  <FileText className="w-5 h-5 text-pink-400 mx-auto animate-bounce" />
+                                  <p className="text-[10px] font-medium text-slate-700 truncate max-w-[160px] mx-auto">File Terpilih Siap Dikirim</p>
+                                </div>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  <UploadCloud className="w-6 h-6 text-slate-400 mx-auto" />
+                                  <p className="text-[10px] font-medium text-slate-600">Seret file atau klik untuk unggah</p>
+                                  <p className="text-[9px] text-slate-450 font-light">PNG, JPG, JPEG (Max 5MB)</p>
+                                </div>
+                              )}
+                            </label>
+                          </div>
+
+                          {receiptFile ? (
+                            <div className="flex gap-2">
+                              <button
+                                id="cancel-receipt-btn"
+                                type="button"
+                                onClick={() => setReceiptFile(null)}
+                                className="w-1/3 border border-slate-200 text-slate-500 hover:text-slate-700 py-2 rounded-lg text-[10px] font-semibold uppercase tracking-wider transition-all cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                id="submit-receipt-btn"
+                                type="button"
+                                onClick={handleReceiptUpload}
+                                disabled={uploadingReceipt}
+                                className="w-2/3 bg-pink-400 hover:bg-pink-500 text-white font-semibold py-2 rounded-lg text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 hover:shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                              >
+                                {uploadingReceipt ? 'Sedang Mengirim...' : <><Check className="w-3.5 h-3.5" /> Kirim Bukti</>}
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="relative flex py-0.5 items-center">
+                                <div className="flex-grow border-t border-slate-100"></div>
+                                <span className="flex-shrink mx-2.5 text-slate-400 font-mono text-[9px] uppercase tracking-wider">Atau</span>
+                                <div className="flex-grow border-t border-slate-100"></div>
+                              </div>
+
+                              <a
+                                href={`https://wa.me/6285649059650?text=${encodeURIComponent(
+                                  `Halo Admin Jastip byDSI! 🌸\n\nSaya ingin mengonfirmasi pembayaran untuk pesanan pre-order saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${orderData.order.order_code}\n• *Nama Lengkap :* ${orderData.order.customer_name}\n• *Produk        :* ${orderData.order.product}\n• *Jumlah        :* ${orderData.order.quantity} pcs\n• *Total Tagihan :* Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n──────────────────────\n\nSaya akan segera melampirkan screenshot bukti transfer transaksi ini ke Bank BCA a/n Dony Dwi Ristanto langsung melalui WhatsApp ini. Terima kasih! 💕`
+                                )}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" /> Konfirmasi via WhatsApp
+                              </a>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
+
             </div>
           </div>
-
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: ELEGAN E-STRUK BELANJA & INVOICE */}
       {showInvoiceModal && orderData && (

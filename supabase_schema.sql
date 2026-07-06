@@ -131,12 +131,12 @@ CREATE POLICY "Permit all testimonials" ON public.testimonials FOR ALL TO public
 -- =========================================================================
 
 -- 1. Seed Main Administrators (Default Password: JastipDesiRistanti123)
--- Authenticated via Node pbkdf2 algorithm matching your AI Studio server config.
+-- Authenticated via secure bcrypt algorithm matching your AI Studio server config.
 INSERT INTO public.admins (id, username, password_hash)
 VALUES 
-  ('admin-dony', 'Dony', 'dd52882c4592ed10076ba30adb706cdcb7a44603fb041a2375d6c4320f42052b278028b8b12e11bec7f5da740290aa35bd265589f3f96c022d40dc17e4d88ff5'),
-  ('admin-desi', 'Desi', 'dd52882c4592ed10076ba30adb706cdcb7a44603fb041a2375d6c4320f42052b278028b8b12e11bec7f5da740290aa35bd265589f3f96c022d40dc17e4d88ff5'),
-  ('admin-rori', 'Rori', 'dd52882c4592ed10076ba30adb706cdcb7a44603fb041a2375d6c4320f42052b278028b8b12e11bec7f5da740290aa35bd265589f3f96c022d40dc17e4d88ff5')
+  ('admin-dony', 'Dony', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6'),
+  ('admin-desi', 'Desi', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6'),
+  ('admin-rori', 'Rori', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6')
 ON CONFLICT (username) DO NOTHING;
 
 -- 2. Seed Premium Curated Product Catalog
@@ -173,4 +173,23 @@ VALUES
   ('track-03', 'order-initial-01', 'Ordered', '2026-06-21T09:00:00.000Z'),
   ('track-04', 'order-initial-01', 'In Transit', '2026-06-22T10:15:00.000Z')
 ON CONFLICT (id) DO NOTHING;
+
+
+-- =========================================================================
+-- [PART D] STORAGE BUCKETS SETUP & RLS POLICIES FOR PAYMENT RECEIPTS
+-- =========================================================================
+-- Create a public bucket for payment-receipts if it does not exist.
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('payment-receipts', 'payment-receipts', true)
+ON CONFLICT (id) DO NOTHING;
+
+-- Policies for the 'payment-receipts' bucket
+DROP POLICY IF EXISTS "Allow public read access" ON storage.objects;
+CREATE POLICY "Allow public read access" ON storage.objects
+  FOR SELECT TO public USING (bucket_id = 'payment-receipts');
+
+DROP POLICY IF EXISTS "Allow public upload access" ON storage.objects;
+CREATE POLICY "Allow public upload access" ON storage.objects
+  FOR INSERT TO public WITH CHECK (bucket_id = 'payment-receipts');
+
 

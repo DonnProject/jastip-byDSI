@@ -27,7 +27,7 @@ export default function App() {
   const [trackCode, setTrackCode] = useState('');
   
   // Admin Auth States
-  const [adminToken, setAdminToken] = useState<string | null>(localStorage.getItem('dsi_admin_token'));
+  const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -35,7 +35,7 @@ export default function App() {
   const [adminError, setAdminError] = useState<string | null>(null);
   const [dbStatus, setDbStatus] = useState<{ isSupabaseEnabled: boolean; isFirebaseEnabled?: boolean; fallbackToSqlite: boolean } | null>(null);
 
-  // Check Database status on mount
+  // Check Database status and active admin session on mount
   useEffect(() => {
     fetch('/api/db-status')
       .then((res) => {
@@ -44,6 +44,20 @@ export default function App() {
       })
       .then((data) => setDbStatus(data))
       .catch((e) => console.warn('Failed to fetch API database status:', e));
+
+    fetch('/api/admin/me', { credentials: 'include' })
+      .then((res) => {
+        if (res.ok) return res.json();
+        throw new Error();
+      })
+      .then((data) => {
+        if (data.success && data.username) {
+          setAdminToken('cookie-verified-session');
+        }
+      })
+      .catch(() => {
+        setAdminToken(null);
+      });
   }, []);
 
   // Auto Scroll to Top on Tab switch & protect sensitive states from crawlers
@@ -78,7 +92,8 @@ export default function App() {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: adminUsername.trim(), password: adminPassword })
+        body: JSON.stringify({ username: adminUsername.trim(), password: adminPassword }),
+        credentials: 'include'
       });
 
       if (!res.ok) {
@@ -86,9 +101,8 @@ export default function App() {
         throw new Error(err.error || 'Nama admin atau kata sandi salah');
       }
 
-      const data = await res.json();
-      setAdminToken(data.token);
-      localStorage.setItem('dsi_admin_token', data.token);
+      await res.json();
+      setAdminToken('cookie-verified-session');
       setAdminUsername('');
       setAdminPassword('');
     } catch (err: any) {
@@ -491,7 +505,12 @@ export default function App() {
             {adminToken ? (
               <AdminPanel 
                 token={adminToken} 
-                onLogout={() => {
+                onLogout={async () => {
+                  try {
+                    await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' });
+                  } catch (e) {
+                    console.warn('Failed to clear session on server:', e);
+                  }
                   setAdminToken(null);
                   localStorage.removeItem('dsi_admin_token');
                 }} 

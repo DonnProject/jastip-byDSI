@@ -58,6 +58,8 @@ export interface Order {
   resi_number?: string;
   admin_notes?: string;
   is_deleted?: boolean;
+  customer_email?: string;
+  notifications_log?: string[];
 }
 
 export interface TrackingHistory {
@@ -87,4 +89,10 @@ export interface SalesStat {
   monthlyOrders: { month: string; ordersCount: number; revenue: number }[];
   categoryDistribution: { category: string; count: number }[];
   popularProducts: { name: string; salesCount: number; revenue: number }[];
+  currentMonthRevenue: number;
+  previousMonthRevenue: number;
+  currentMonthOrders: number;
+  previousMonthOrders: number;
+  ordersByStatus: Record<TrackingStatus, number>;
+  dailyOrders30d: { date: string; ordersCount: number; revenue: number }[];
 }

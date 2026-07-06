@@ -7,6 +7,7 @@ import { join } from 'path';
 import { readFileSync, existsSync } from 'fs';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
+import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { initializeApp } from 'firebase/app';
 import { 
@@ -26,10 +27,9 @@ import {
 // Load environmental configuration (.env file)
 dotenv.config();
 
-// Password helper using pbkdf2 Node native crypto
+// Password helper using bcryptjs
 export function hashPassword(password: string): string {
-  const salt = 'jastip_bydsi_salt_2026';
-  return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
+  return bcrypt.hashSync(password, 10);
 }
 
 // 1. Initialize Supabase if credentials are provided in env (such as on Vercel)
@@ -369,10 +369,116 @@ export async function getAdminByUsername(username: string): Promise<any> {
 }
 
 /**
+ * UPDATES AN ADMIN'S PASSWORD HASH IN BOTH SUPABASE AND FIREBASE
+ */
+export async function updateAdminPasswordHash(adminId: string, newHash: string): Promise<boolean> {
+  let success = false;
+
+  // Update in-memory fallback
+  const inMem = inMemoryAdmins.find(a => a.id === adminId);
+  if (inMem) {
+    inMem.password_hash = newHash;
+    success = true;
+  }
+
+  // Update Supabase if active
+  if (isSupabaseEnabled && supabase) {
+    try {
+      const { error } = await supabase
+        .from('admins')
+        .update({ password_hash: newHash })
+        .eq('id', adminId);
+      if (error) throw error;
+      success = true;
+      console.log(`[DSI Database - Supabase] Updated password_hash for admin ${adminId} successfully.`);
+    } catch (err: any) {
+      console.error('[DSI Database - Supabase] updateAdminPasswordHash error:', err.message || err);
+    }
+  }
+
+  // Update Firebase Firestore
+  if (db) {
+    try {
+      const docRef = doc(db, 'admins', adminId);
+      await setDoc(docRef, { password_hash: newHash }, { merge: true });
+      success = true;
+      console.log(`[DSI Database - Firebase] Updated password_hash for admin ${adminId} successfully.`);
+    } catch (err: any) {
+      console.error('[DSI Database - Firebase] updateAdminPasswordHash error:', err.message || err);
+    }
+  }
+
+  return success;
+}
+
+/**
  * PRODUCTS ENDPOINTS
  */
-export async function getProducts(category?: string, search?: string): Promise<any[]> {
+export function applyProductsFiltersAndSorting(
+  productsList: any[],
+  search?: string,
+  minPrice?: number,
+  maxPrice?: number,
+  inStockOnly?: boolean,
+  sortBy?: string
+): any[] {
+  let result = [...productsList];
+
+  // Search filter
+  if (search && search.trim() !== '') {
+    const term = search.toLowerCase().trim();
+    result = result.filter(p => 
+      (p.name && p.name.toLowerCase().includes(term)) ||
+      (p.description && p.description.toLowerCase().includes(term))
+    );
+  }
+
+  // Min Price filter
+  if (minPrice !== undefined && minPrice !== null && !isNaN(minPrice)) {
+    result = result.filter(p => Number(p.price) >= minPrice);
+  }
+
+  // Max Price filter
+  if (maxPrice !== undefined && maxPrice !== null && !isNaN(maxPrice)) {
+    result = result.filter(p => Number(p.price) <= maxPrice);
+  }
+
+  // In Stock Only filter
+  if (inStockOnly === true) {
+    result = result.filter(p => Number(p.stock) > 0);
+  }
+
+  // Sort By
+  if (sortBy) {
+    if (sortBy === 'price-asc') {
+      result.sort((a, b) => Number(a.price) - Number(b.price));
+    } else if (sortBy === 'price-desc') {
+      result.sort((a, b) => Number(b.price) - Number(a.price));
+    } else if (sortBy === 'name-asc') {
+      result.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    } else if (sortBy === 'newest') {
+      // Sort by ID desc (higher IDs first) as fallback for newest creation
+      result.sort((a, b) => {
+        const idA = a.id || '';
+        const idB = b.id || '';
+        return idB.localeCompare(idA);
+      });
+    }
+  }
+
+  return result;
+}
+
+export async function getProducts(
+  category?: string,
+  search?: string,
+  minPrice?: number,
+  maxPrice?: number,
+  inStockOnly?: boolean,
+  sortBy?: string
+): Promise<any[]> {
   await checkAndLazySeed();
+  
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -383,17 +489,8 @@ export async function getProducts(category?: string, search?: string): Promise<a
       const { data, error } = (await withTimeout(q, 2500)) as any;
       if (error) throw error;
       
-      let products = data || [];
-      if (search && search.trim() !== '') {
-        const term = search.toLowerCase().trim();
-        products = products.filter((p: any) => 
-          (p.name && p.name.toLowerCase().includes(term)) ||
-          (p.description && p.description.toLowerCase().includes(term))
-        );
-      }
-      if (products.length > 0) {
-        return products;
-      }
+      const rawProducts = data || [];
+      return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
     } catch (err: any) {
       console.error('[DSI Database - Supabase] getProducts error:', err.message || err);
       console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
@@ -414,22 +511,12 @@ export async function getProducts(category?: string, search?: string): Promise<a
         snap = await withTimeout(getDocs(ref), 2500);
       }
 
-      const products: any[] = [];
+      const rawProducts: any[] = [];
       snap.forEach((docSnap) => {
-        products.push({ id: docSnap.id, ...docSnap.data() });
+        rawProducts.push({ id: docSnap.id, ...docSnap.data() });
       });
 
-      let filteredProducts = products;
-      if (search && search.trim() !== '') {
-        const term = search.toLowerCase().trim();
-        filteredProducts = products.filter(p => 
-          (p.name && p.name.toLowerCase().includes(term)) ||
-          (p.description && p.description.toLowerCase().includes(term))
-        );
-      }
-      if (filteredProducts.length > 0) {
-        return filteredProducts;
-      }
+      return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
     } catch (err: any) {
        console.error('[DSI Database - Firebase] getProducts error:', err.message || err);
        console.warn('[DSI Database] Firebase query failed. Falling back gracefully...');
@@ -441,14 +528,7 @@ export async function getProducts(category?: string, search?: string): Promise<a
   if (category && category !== 'All') {
     localProductsList = localProductsList.filter(p => p.category === category);
   }
-  if (search && search.trim() !== '') {
-    const term = search.toLowerCase().trim();
-    localProductsList = localProductsList.filter(p => 
-      (p.name && p.name.toLowerCase().includes(term)) ||
-      (p.description && p.description.toLowerCase().includes(term))
-    );
-  }
-  return localProductsList;
+  return applyProductsFiltersAndSorting(localProductsList, search, minPrice, maxPrice, inStockOnly, sortBy);
 }
 
 export async function getProductById(id: string): Promise<any> {
@@ -662,6 +742,8 @@ export async function createOrder(o: {
   order_code: string;
   customer_name: string;
   whatsapp: string;
+  customer_email?: string;
+  notifications_log?: string[];
   product: string;
   quantity: number;
   notes: string;
@@ -678,7 +760,19 @@ export async function createOrder(o: {
   if (isSupabaseEnabled && supabase) {
     try {
       const { error } = await supabase.from('orders').insert(oData);
-      if (error) throw error;
+      if (error) {
+        // If error is because columns don't exist yet, retry with stripped properties
+        if (error.code === '42703' || (error.message && error.message.includes('column'))) {
+          console.warn('[DSI Database - Supabase] Column customer_email or notifications_log does not exist yet. Stripping and retrying...');
+          const stripped = { ...oData };
+          delete stripped.customer_email;
+          delete (stripped as any).notifications_log;
+          const { error: retryError } = await supabase.from('orders').insert(stripped);
+          if (retryError) throw retryError;
+        } else {
+          throw error;
+        }
+      }
       return oData;
     } catch (err) {
       console.error('[DSI Database - Supabase] createOrder error:', err);
@@ -1742,6 +1836,236 @@ export async function getDbDiagnostics() {
   }
 
   return result;
+}
+
+export async function getSalesStats(): Promise<any> {
+  const allOrders = await getAllOrders();
+  const orders = allOrders.filter((o: any) => !o.is_deleted);
+  const products = await getProducts();
+
+  const productMap = new Map<string, string>();
+  for (const p of products) {
+    productMap.set(p.name, p.category);
+  }
+
+  // Calc aggregates
+  let totalOrders = orders.length;
+  let totalRevenue = 0;
+  
+  // Monthly statistics mapping
+  const monthsMap = new Map<string, { ordersCount: number; revenue: number }>();
+  // Category mapping
+  const categoryMap = new Map<string, number>();
+  // Popular product aggregates
+  const popularMap = new Map<string, { salesCount: number; revenue: number }>();
+
+  // Monthly comparison
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth(); // 0-indexed
+
+  let prevYear = currentYear;
+  let prevMonth = currentMonth - 1;
+  if (prevMonth < 0) {
+    prevMonth = 11;
+    prevYear = currentYear - 1;
+  }
+
+  let currentMonthRevenue = 0;
+  let previousMonthRevenue = 0;
+  let currentMonthOrders = 0;
+  let previousMonthOrders = 0;
+
+  // Status mapping
+  const ordersByStatus: Record<string, number> = {
+    'Waiting for Payment': 0,
+    'Paid': 0,
+    'Ordered': 0,
+    'In Transit': 0,
+    'Arrived in Indonesia': 0,
+    'Shipped': 0,
+    'Completed': 0
+  };
+
+  // Daily orders (last 30 days)
+  const dailyMap = new Map<string, { ordersCount: number; revenue: number }>();
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const dateStr = `${yyyy}-${mm}-${dd}`;
+    dailyMap.set(dateStr, { ordersCount: 0, revenue: 0 });
+  }
+
+  for (const order of orders) {
+    totalRevenue += order.total_price;
+
+    const orderDate = new Date(order.created_at);
+    const isValidDate = !Number.isNaN(orderDate.getTime());
+
+    // Monthly comparisons
+    if (isValidDate) {
+      const oYear = orderDate.getFullYear();
+      const oMonth = orderDate.getMonth();
+      if (oYear === currentYear && oMonth === currentMonth) {
+        currentMonthRevenue += order.total_price;
+        currentMonthOrders += 1;
+      } else if (oYear === prevYear && oMonth === prevMonth) {
+        previousMonthRevenue += order.total_price;
+        previousMonthOrders += 1;
+      }
+    }
+
+    // Daily mapping
+    if (isValidDate) {
+      const yyyy = orderDate.getFullYear();
+      const mm = String(orderDate.getMonth() + 1).padStart(2, '0');
+      const dd = String(orderDate.getDate()).padStart(2, '0');
+      const dateStr = `${yyyy}-${mm}-${dd}`;
+      if (dailyMap.has(dateStr)) {
+        const dayData = dailyMap.get(dateStr)!;
+        dayData.ordersCount += 1;
+        dayData.revenue += order.total_price;
+        dailyMap.set(dateStr, dayData);
+      }
+    }
+
+    // Status aggregation
+    const status = order.status;
+    if (status) {
+      if (ordersByStatus.hasOwnProperty(status)) {
+        ordersByStatus[status] += 1;
+      } else {
+        ordersByStatus[status] = (ordersByStatus[status] || 0) + 1;
+      }
+    }
+
+    // Group monthly for bar chart
+    const monthStr = !isValidDate
+      ? "Jun 2026" 
+      : orderDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    
+    const monthData = monthsMap.get(monthStr) || { ordersCount: 0, revenue: 0 };
+    monthData.ordersCount += 1;
+    monthData.revenue += order.total_price;
+    monthsMap.set(monthStr, monthData);
+
+    // Group by category based on mapped product category
+    const matchedCategory = productMap.get(order.product) || 'Other';
+    categoryMap.set(matchedCategory, (categoryMap.get(matchedCategory) || 0) + Number(order.quantity));
+
+    // Group by popular products
+    const currentPop = popularMap.get(order.product) || { salesCount: 0, revenue: 0 };
+    currentPop.salesCount += Number(order.quantity);
+    currentPop.revenue += order.total_price;
+    popularMap.set(order.product, currentPop);
+  }
+
+  // Parse structures
+  const monthlyOrders = Array.from(monthsMap.entries()).map(([month, data]) => ({
+    month,
+    ordersCount: data.ordersCount,
+    revenue: data.revenue
+  })).reverse();
+
+  const categoryDistribution = Array.from(categoryMap.entries()).map(([category, count]) => ({
+    category,
+    count
+  }));
+
+  const popularProducts = Array.from(popularMap.entries()).map(([name, data]) => ({
+    name,
+    salesCount: data.salesCount,
+    revenue: data.revenue
+  })).sort((a, b) => b.salesCount - a.salesCount).slice(0, 5);
+
+  const dailyOrders30d = Array.from(dailyMap.entries()).map(([date, data]) => ({
+    date,
+    ordersCount: data.ordersCount,
+    revenue: data.revenue
+  }));
+
+  return {
+    totalOrders,
+    totalRevenue,
+    monthlyOrders,
+    categoryDistribution,
+    popularProducts,
+    currentMonthRevenue,
+    previousMonthRevenue,
+    currentMonthOrders,
+    previousMonthOrders,
+    ordersByStatus,
+    dailyOrders30d
+  };
+}
+
+export async function addOrderNotificationLog(id: string, logMessage: string): Promise<string[]> {
+  const timestamp = new Date().toISOString();
+  const formattedLog = `[${timestamp}] ${logMessage}`;
+
+  // 1. Sync in-memory
+  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
+  let currentLogs: string[] = [];
+  if (oIdx !== -1) {
+    if (!inMemoryOrders[oIdx].notifications_log) {
+      inMemoryOrders[oIdx].notifications_log = [];
+    }
+    inMemoryOrders[oIdx].notifications_log.push(formattedLog);
+    currentLogs = inMemoryOrders[oIdx].notifications_log;
+  }
+
+  // 2. Try Supabase
+  if (isSupabaseEnabled && supabase) {
+    try {
+      const { data, error: fetchErr } = await supabase.from('orders').select('notifications_log').eq('id', id);
+      let dbLogs: string[] = [];
+      if (!fetchErr && data && data.length > 0) {
+        const rawLogs = data[0].notifications_log;
+        if (rawLogs) {
+          try {
+            dbLogs = Array.isArray(rawLogs) ? rawLogs : JSON.parse(rawLogs);
+          } catch {
+            dbLogs = typeof rawLogs === 'string' ? rawLogs.split('\n').filter(Boolean) : [];
+          }
+        }
+      }
+      dbLogs.push(formattedLog);
+      currentLogs = dbLogs;
+      
+      const { error } = await supabase.from('orders').update({ notifications_log: JSON.stringify(currentLogs) }).eq('id', id);
+      if (error) {
+        const { error: arrayError } = await supabase.from('orders').update({ notifications_log: currentLogs }).eq('id', id);
+        if (arrayError) throw arrayError;
+      }
+    } catch (err: any) {
+      console.error('[DSI Database - Supabase] addOrderNotificationLog error (ignoring if column missing):', err.message || err);
+    }
+  }
+
+  // 3. Fallback to Firebase
+  if (db) {
+    try {
+      const docRef = doc(db, 'orders', id);
+      const snap = await getDoc(docRef);
+      let firestoreLogs: string[] = [];
+      if (snap.exists()) {
+        const d = snap.data();
+        if (d && Array.isArray(d.notifications_log)) {
+          firestoreLogs = d.notifications_log;
+        }
+      }
+      firestoreLogs.push(formattedLog);
+      currentLogs = firestoreLogs;
+      await setDoc(docRef, { notifications_log: firestoreLogs }, { merge: true });
+    } catch (err) {
+      console.error('[DSI Database - Firebase] addOrderNotificationLog error:', err);
+    }
+  }
+
+  return currentLogs;
 }
 
 // Database is lazily seeded during the first checkAndLazySeed call

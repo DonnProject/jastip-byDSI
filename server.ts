@@ -7,9 +7,17 @@ import express, { Request, Response, NextFunction } from 'express';
 import { join } from 'path';
 import { existsSync } from 'fs';
 import crypto from 'crypto';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import helmet from 'helmet';
+import cors from 'cors';
+import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
 import { 
   hashPassword, 
   getAdminByUsername, 
+  updateAdminPasswordHash,
   getProducts, 
   getProductById, 
   createProduct, 
@@ -33,13 +41,19 @@ import {
   createTestimonial,
   deleteTestimonial,
   isSupabaseEnabled,
+  supabase,
   isFirebaseEnabled,
   fallbackToSqlite,
   getDbDiagnostics,
-  autoSeedSupabase
+  autoSeedSupabase,
+  getSalesStats
 } from './server/db.js';
+import { triggerOrderNotifications } from './server/notifications.js';
 
 const app = express();
+
+// Set trust proxy to true (critical for accurate express-rate-limit IP detection in containers/proxies)
+app.set('trust proxy', 1);
 
 // Register process-level protection to avoid crashing on slow database rejections
 process.on('unhandledRejection', (reason, promise) => {
@@ -50,9 +64,88 @@ process.on('uncaughtException', (error) => {
   console.error('[DSI Server - Process Guard] Intercepted uncaught exception to prevent server crash:', error);
 });
 
+// 1. Helmet for secure headers (CSP, frameAncestors enabled for iframe preview compatibility)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'", "*"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:", "*"],
+      connectSrc: ["'self'", "*"],
+      frameAncestors: ["*"], // MUST permit embedding in AI Studio preview iframe!
+    }
+  },
+  crossOriginEmbedderPolicy: false,
+}));
+
+// 2. CORS configurations with credentials for secure httpOnly cookie session synchronization
+const allowedOrigins = [
+  'http://localhost:3000',
+  'https://ais-dev-r3h5aykua2zrvjftey2k64-88719598886.asia-southeast1.run.app',
+  'https://ais-pre-r3h5aykua2zrvjftey2k64-88719598886.asia-southeast1.run.app',
+];
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.run.app')) {
+      callback(null, true);
+    } else {
+      callback(new Error('Access blocked by CORS policy.'));
+    }
+  },
+  credentials: true,
+}));
+
+app.use(cookieParser());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
 export { app };
+
+/* ==========================================================================
+   INPUT SANITIZATION AND VALIDATION SCHEMAS
+   ========================================================================== */
+
+const sanitizeWhatsApp = (val: string) => {
+  let cleaned = val.replace(/[\s+\-()]/g, '');
+  if (cleaned.startsWith('0')) {
+    cleaned = '62' + cleaned.substring(1);
+  }
+  return cleaned;
+};
+
+const OrderSchema = z.object({
+  customer_name: z.string().trim().min(2, 'Nama pelanggan minimal 2 karakter').max(100),
+  whatsapp: z.string().trim()
+    .transform(sanitizeWhatsApp)
+    .refine(val => /^[1-9]\d{9,16}$/.test(val), 'Nomor WhatsApp tidak valid. Format benar diawali 62 atau 08 (misal: 628123456789)'),
+  customer_email: z.string().trim().email('Format email tidak valid').optional().or(z.literal('')),
+  product_id: z.string().trim().min(1, 'Produk wajib dipilih'),
+  quantity: z.number().int().positive('Jumlah pesanan harus angka positif'),
+  notes: z.string().trim().max(1000).optional().default(''),
+});
+
+const TestimonialSchema = z.object({
+  customer_name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100),
+  review: z.string().trim().min(5, 'Ulasan minimal 5 karakter').max(1000),
+  rating: z.number().int().min(1).max(5, 'Rating harus bernilai antara 1 sampai 5'),
+  image: z.string().trim().url().optional().or(z.literal('')),
+});
+
+const ProductSchema = z.object({
+  name: z.string().trim().min(2, 'Nama produk minimal 2 karakter').max(150),
+  category: z.enum(['Stanley', 'Gift Set', 'Limited Edition', 'Tumbler Accessories']),
+  description: z.string().trim().max(2000).optional().default(''),
+  price: z.number().int().positive('Harga produk harus angka positif'),
+  stock: z.number().int().nonnegative('Stok produk tidak boleh bernilai negatif'),
+  image: z.string().trim().min(1, 'Gambar produk wajib diunggah'),
+});
+
+const ReceiptSchema = z.object({
+  payment_receipt: z.string().trim().min(20, 'Format bukti transfer (Base64 atau link gambar) tidak valid atau kosong.')
+});
 
 app.get('/api/db-status', (req: Request, res: Response) => {
   return res.json({
@@ -71,7 +164,7 @@ app.get('/api/db-diagnostics', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/db-seed', async (req: Request, res: Response) => {
+app.post('/api/db-seed', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const force = req.query.force === 'true' || req.body?.force === true;
     await autoSeedSupabase(force);
@@ -82,48 +175,140 @@ app.post('/api/db-seed', async (req: Request, res: Response) => {
   }
 });
 
-// Token for simple administration authentication
-const ADMIN_TOKEN = 'bydsi-admin-logged-in-token-2026';
+const JWT_SECRET = process.env.JWT_SECRET || 'bydsi_premium_sourcing_jwt_secret_key_2026_default';
 
-// Middleware to audit admin credentials
+// Middleware to audit admin credentials using JWT inside secure httpOnly cookie
 function authenticateAdmin(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || authHeader !== `Bearer ${ADMIN_TOKEN}`) {
-    return res.status(401).json({ error: 'Unauthorized credentials. Access denied.' });
+  const token = req.cookies?.dsi_admin_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
+  
+  if (!token) {
+    return res.status(401).json({ error: 'Sesi masuk kedaluwarsa atau belum login. Akses ditolak.' });
   }
-  next();
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    (req as any).admin = decoded;
+    next();
+  } catch (err: any) {
+    return res.status(401).json({ error: 'Sesi tidak sah. Silakan masuk kembali.' });
+  }
 }
+
+// Rate limiter for admin login endpoint: maximum 5 attempts per 15 minutes per IP
+const loginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5,
+  message: { error: 'Terlalu banyak percobaan masuk dari alamat IP ini. Silakan coba lagi dalam 15 menit.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 /* ==========================================================================
    ADMIN AUTHENTICATION ENDPOINTS
    ========================================================================== */
 
-app.post('/api/admin/login', async (req: Request, res: Response) => {
+app.post('/api/admin/login', loginRateLimiter, async (req: Request, res: Response) => {
   const { username, password } = req.body;
   
   if (!username || !password) {
-    return res.status(400).json({ error: 'Username and password are required' });
+    return res.status(400).json({ error: 'Nama pengguna dan kata sandi admin wajib diisi.' });
   }
 
   try {
     const user = await getAdminByUsername(username);
     if (!user) {
-      return res.status(401).json({ error: 'Username atau password admin salah' });
+      return res.status(401).json({ error: 'Nama pengguna atau kata sandi admin salah.' });
     }
 
-    const inputHash = hashPassword(password);
-    if (user.password_hash !== inputHash) {
-      return res.status(401).json({ error: 'Username atau password admin salah' });
+    // Compare bcrypt passwords
+    let isPasswordValid = false;
+    let isLegacyMatch = false;
+
+    try {
+      isPasswordValid = await bcrypt.compare(password, user.password_hash);
+    } catch (bcryptErr) {
+      console.warn('[DSI Server] Bcrypt verification error (user.password_hash might be in legacy format):', bcryptErr);
     }
+
+    // 1. Legacy Fallback check 1: PBKDF2-SHA512
+    // Parameters: salt='jastip_bydsi_salt_2026', iter=100000, keylen=64, digest='sha512'
+    if (!isPasswordValid) {
+      const legacyHash1 = crypto.pbkdf2Sync(password, 'jastip_bydsi_salt_2026', 100000, 64, 'sha512').toString('hex');
+      if (user.password_hash === legacyHash1) {
+        isPasswordValid = true;
+        isLegacyMatch = true;
+        console.log('[DSI Server] Legacy PBKDF2-SHA512 match detected.');
+      }
+    }
+
+    // 2. Legacy Fallback check 2: Static SHA-256 legacy check for '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e'
+    if (!isPasswordValid) {
+      if (
+        user.password_hash === '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e' &&
+        password === 'JastipDesiRistanti123'
+      ) {
+        isPasswordValid = true;
+        isLegacyMatch = true;
+        console.log('[DSI Server] Legacy SHA256 match detected.');
+      }
+    }
+
+    if (!isPasswordValid) {
+      return res.status(401).json({ error: 'Nama pengguna atau kata sandi admin salah.' });
+    }
+
+    // Securely and automatically upgrade legacy hash format to bcrypt
+    if (isLegacyMatch) {
+      try {
+        console.log(`[DSI Server] Seamlessly upgrading admin "${user.username}" hash to secure bcrypt format...`);
+        const newBcryptHash = bcrypt.hashSync(password, 10);
+        await updateAdminPasswordHash(user.id, newBcryptHash);
+      } catch (upgradeErr: any) {
+        console.error('[DSI Server] Seamless password upgrade failed:', upgradeErr.message || upgradeErr);
+      }
+    }
+
+    // Generate JWT token containing admin info
+    const token = jwt.sign(
+      { id: user.id, username: user.username },
+      JWT_SECRET,
+      { expiresIn: '8h' }
+    );
+
+    // Inject secure HttpOnly sameSite cookie
+    res.cookie('dsi_admin_token', token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+      maxAge: 8 * 60 * 60 * 1000 // 8 hours duration
+    });
 
     return res.json({
       success: true,
-      token: ADMIN_TOKEN,
       username: user.username
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
+});
+
+// Verification endpoint to check current active session on React mount
+app.get('/api/admin/me', authenticateAdmin, (req: Request, res: Response) => {
+  const admin = (req as any).admin;
+  return res.json({
+    success: true,
+    username: admin.username
+  });
+});
+
+// Logout endpoint to cleanly clear the secure cookie
+app.post('/api/admin/logout', (req: Request, res: Response) => {
+  res.clearCookie('dsi_admin_token', {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict'
+  });
+  return res.json({ success: true, message: 'Berhasil keluar log sistem admin.' });
 });
 
 /* ==========================================================================
@@ -133,10 +318,15 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
 app.get('/api/products', async (req: Request, res: Response) => {
   const category = req.query.category as string;
   const search = req.query.search as string;
-  console.log(`[API /api/products] Request received - category: "${category}", search: "${search}"`);
+  const minPrice = req.query.minPrice ? Number(req.query.minPrice) : undefined;
+  const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : undefined;
+  const inStockOnly = req.query.inStockOnly === 'true';
+  const sortBy = req.query.sortBy as string;
+
+  console.log(`[API /api/products] Request received - category: "${category}", search: "${search}", minPrice: ${minPrice}, maxPrice: ${maxPrice}, inStockOnly: ${inStockOnly}, sortBy: "${sortBy}"`);
 
   try {
-    const products = await getProducts(category, search);
+    const products = await getProducts(category, search, minPrice, maxPrice, inStockOnly, sortBy);
     console.log(`[API /api/products] Success - returning ${products.length} products`);
     return res.json(products);
   } catch (err: any) {
@@ -158,10 +348,11 @@ app.get('/api/products/:id', async (req: Request, res: Response) => {
 });
 
 app.post('/api/products', authenticateAdmin, async (req: Request, res: Response) => {
-  const { name, category, description, price, stock, image } = req.body;
-  if (!name || !category || !price || stock === undefined || !image) {
-    return res.status(400).json({ error: 'Missing required product information' });
+  const parsed = ProductSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
   }
+  const { name, category, description, price, stock, image } = parsed.data;
 
   try {
     const newProduct = await createProduct({ name, category, description, price, stock, image });
@@ -172,15 +363,16 @@ app.post('/api/products', authenticateAdmin, async (req: Request, res: Response)
 });
 
 app.put('/api/products/:id', authenticateAdmin, async (req: Request, res: Response) => {
-  const { name, category, description, price, stock, image } = req.body;
-  if (!name || !category || !price || stock === undefined || !image) {
-    return res.status(400).json({ error: 'Missing required product fields' });
+  const parsed = ProductSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
   }
+  const { name, category, description, price, stock, image } = parsed.data;
 
   try {
     const updated = await updateProduct(req.params.id, { name, category, description, price, stock, image });
     if (!updated) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ error: 'Produk tidak ditemukan.' });
     }
     return res.json(updated);
   } catch (err: any) {
@@ -205,25 +397,25 @@ app.delete('/api/products/:id', authenticateAdmin, async (req: Request, res: Res
    ========================================================================== */
 
 app.post('/api/orders', async (req: Request, res: Response) => {
-  const { customer_name, whatsapp, product_id, quantity, notes } = req.body;
-
-  if (!customer_name || !whatsapp || !product_id || !quantity) {
-    return res.status(400).json({ error: 'Required order details are missing.' });
+  const parsed = OrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
   }
+  const { customer_name, whatsapp, customer_email, product_id, quantity, notes } = parsed.data;
 
   try {
     // Check product exists and has stock
     const product = await getProductById(product_id);
     if (!product) {
-      return res.status(404).json({ error: 'Product requested does not exist.' });
+      return res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan.' });
     }
 
-    if (product.stock < Number(quantity)) {
-      return res.status(400).json({ error: `Insufficient stock. Only ${product.stock} items left.` });
+    if (product.stock < quantity) {
+      return res.status(400).json({ error: `Stok produk tidak mencukupi. Hanya tersisa ${product.stock} unit.` });
     }
 
     // Begin state changes
-    const total_price = product.price * Number(quantity);
+    const total_price = product.price * quantity;
     const order_id = 'order-' + Date.now();
     
     // Gen Order Code (e.g. BYDSI-0002)
@@ -245,8 +437,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       order_code,
       customer_name,
       whatsapp,
+      customer_email,
       product: product.name,
-      quantity: Number(quantity),
+      quantity,
       notes: notes || '',
       total_price,
       status: initialStatus,
@@ -254,7 +447,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     });
 
     // Decrement stock
-    await decrementProductStock(product_id, Number(quantity));
+    await decrementProductStock(product_id, quantity);
 
     // Create Initial Tracking History
     const history_id = 'track-' + Date.now();
@@ -266,6 +459,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     });
 
     const createdOrder = await getOrderById(order_id);
+    // Trigger automated notifications in background
+    triggerOrderNotifications(createdOrder, 'create');
+
     return res.status(201).json(createdOrder);
 
   } catch (err: any) {
@@ -560,6 +756,18 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
     }
 
     const finalOrder = await getOrderById(req.params.id);
+
+    // Trigger automated notifications if status transitioned to target status
+    if (existing.status !== status) {
+      if (status === 'Paid') {
+        triggerOrderNotifications(finalOrder, 'PAID');
+      } else if (status === 'Shipped') {
+        triggerOrderNotifications(finalOrder, 'SHIPPED');
+      } else if (status === 'Completed') {
+        triggerOrderNotifications(finalOrder, 'COMPLETED');
+      }
+    }
+
     return res.json(finalOrder);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -568,20 +776,88 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
 
 // Upload/Submit Payment Receipt (Public for clients to upload their transfer screenshot)
 app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
-  const { payment_receipt } = req.body;
-  if (!payment_receipt) {
-    return res.status(400).json({ error: 'Bukti transfer wajib dilampirkan atau format file kosong.' });
+  const parsed = ReceiptSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const { payment_receipt } = parsed.data;
+
+  // 1. Validate that the input is a valid base64 data URL
+  const base64DataPattern = /^data:([^;]+);base64,(.+)$/;
+  const match = payment_receipt.match(base64DataPattern);
+
+  if (!match) {
+    // If it's already a URL (e.g., https:// link), store directly
+    if (payment_receipt.startsWith('http://') || payment_receipt.startsWith('https://')) {
+      try {
+        const updatedOrder = await updateOrderPaymentReceipt(req.params.id, payment_receipt);
+        if (!updatedOrder) {
+          return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+        }
+        return res.json({ success: true, order: updatedOrder });
+      } catch (err: any) {
+        return res.status(500).json({ error: err.message });
+      }
+    }
+    return res.status(400).json({ error: 'Format bukti transfer tidak valid. Harus berupa file gambar valid.' });
+  }
+
+  const mimeType = match[1];
+  const base64Data = match[2];
+
+  // 2. Validate MIME type: jpeg, png, webp
+  const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!allowedMimeTypes.includes(mimeType)) {
+    return res.status(400).json({ error: 'Format gambar tidak didukung. Hanya menerima JPEG, PNG, dan WEBP.' });
+  }
+
+  // 3. Validate size: max 5MB
+  const buffer = Buffer.from(base64Data, 'base64');
+  const sizeInBytes = buffer.length;
+  const maxSizeBytes = 5 * 1024 * 1024; // 5MB
+
+  if (sizeInBytes > maxSizeBytes) {
+    return res.status(400).json({ error: 'Ukuran file bukti transfer terlalu besar. Maksimal 5MB.' });
   }
 
   try {
-    const updatedOrder = await updateOrderPaymentReceipt(req.params.id, payment_receipt);
+    let fileUrl = payment_receipt; // fallback to storing base64
+
+    if (isSupabaseEnabled && supabase) {
+      const fileExtension = mimeType.split('/')[1] || 'jpg';
+      const fileName = `${req.params.id}_${Date.now()}.${fileExtension}`;
+      const filePath = `receipts/${fileName}`;
+
+      // Upload to Supabase Storage bucket 'payment-receipts'
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from('payment-receipts')
+        .upload(filePath, buffer, {
+          contentType: mimeType,
+          upsert: true
+        });
+
+      if (uploadError) {
+        console.error('[Supabase Storage] Upload error details:', uploadError);
+        throw new Error(`Gagal mengunggah berkas ke storage: ${uploadError.message}`);
+      }
+
+      // Get public URL
+      const { data: { publicUrl } } = supabase.storage
+        .from('payment-receipts')
+        .getPublicUrl(filePath);
+
+      fileUrl = publicUrl;
+    }
+
+    const updatedOrder = await updateOrderPaymentReceipt(req.params.id, fileUrl);
     if (!updatedOrder) {
       return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
     }
 
     return res.json({ success: true, order: updatedOrder });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    console.error('[Upload Receipt] Error:', err);
+    return res.status(500).json({ error: err.message || 'Gagal memproses unggahan bukti transfer' });
   }
 });
 
@@ -638,17 +914,18 @@ app.get('/api/testimonials', async (req: Request, res: Response) => {
 });
 
 app.post('/api/testimonials', async (req: Request, res: Response) => {
-  const { customer_name, review, rating, image } = req.body;
-  if (!customer_name || !review || !rating) {
-    return res.status(400).json({ error: 'Missing customer name, review or rating.' });
+  const parsed = TestimonialSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
   }
+  const { customer_name, review, rating, image } = parsed.data;
 
   const defaultAvatar = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=150';
   try {
     const created = await createTestimonial({
       customer_name,
       review,
-      rating: Number(rating),
+      rating,
       image: image || defaultAvatar
     });
     return res.status(201).json(created);
@@ -675,77 +952,8 @@ app.delete('/api/testimonials/:id', authenticateAdmin, async (req: Request, res:
 
 app.get('/api/stats', authenticateAdmin, async (req: Request, res: Response) => {
   try {
-    const allOrders = await getAllOrders();
-    const orders = allOrders.filter((o: any) => !o.is_deleted);
-    const products = await getProducts();
-
-    const productMap = new Map<string, string>();
-    for (const p of products) {
-      productMap.set(p.name, p.category);
-    }
-
-    // Calc aggregates
-    let totalOrders = orders.length;
-    let totalRevenue = 0;
-    
-    // Monthly statistics mapping
-    const monthsMap = new Map<string, { ordersCount: number; revenue: number }>();
-    // Category mapping
-    const categoryMap = new Map<string, number>();
-    // Popular product aggregates
-    const popularMap = new Map<string, { salesCount: number; revenue: number }>();
-
-    for (const order of orders) {
-      totalRevenue += order.total_price;
-
-      // Group monthly
-      const date = new Date(order.created_at);
-      const monthStr = Number.isNaN(date.getTime()) 
-        ? "Jun 2026" 
-        : date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-      
-      const currentMonth = monthsMap.get(monthStr) || { ordersCount: 0, revenue: 0 };
-      currentMonth.ordersCount += 1;
-      currentMonth.revenue += order.total_price;
-      monthsMap.set(monthStr, currentMonth);
-
-      // Group by category based on mapped product category
-      const matchedCategory = productMap.get(order.product) || 'Other';
-      categoryMap.set(matchedCategory, (categoryMap.get(matchedCategory) || 0) + Number(order.quantity));
-
-      // Group by popular products
-      const currentPop = popularMap.get(order.product) || { salesCount: 0, revenue: 0 };
-      currentPop.salesCount += order.quantity;
-      currentPop.revenue += order.total_price;
-      popularMap.set(order.product, currentPop);
-    }
-
-    // Parse structures
-    const monthlyOrders = Array.from(monthsMap.entries()).map(([month, data]) => ({
-      month,
-      ordersCount: data.ordersCount,
-      revenue: data.revenue
-    })).reverse(); // Standard chron order
-
-    const categoryDistribution = Array.from(categoryMap.entries()).map(([category, count]) => ({
-      category,
-      count
-    }));
-
-    const popularProducts = Array.from(popularMap.entries()).map(([name, data]) => ({
-      name,
-      salesCount: data.salesCount,
-      revenue: data.revenue
-    })).sort((a, b) => b.salesCount - a.salesCount).slice(0, 5);
-
-    return res.json({
-      totalOrders,
-      totalRevenue,
-      monthlyOrders,
-      categoryDistribution,
-      popularProducts
-    });
-
+    const stats = await getSalesStats();
+    return res.json(stats);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

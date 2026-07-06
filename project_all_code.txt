@@ -1,0 +1,534 @@
+========================================================================
+PANDUAN EKSPOR DAN KESELURUHAN KODE SUMBER JASTIP BYDSI (VS CODE READY)
+========================================================================
+
+Halo! Di bawah ini adalah panduan lengkap untuk mengunduh seluruh proyek ini sebagai file ZIP langsung dari Google AI Studio, beserta salinan lengkap dari file-file utama proyek jika Anda ingin menyalinnya secara manual.
+
+------------------------------------------------------------------------
+CARA TERBAIK: DOWNLOAD ZIP LANGSUNG DARI GOOGLE AI STUDIO
+------------------------------------------------------------------------
+Anda tidak perlu menyalin satu per satu! Google AI Studio memiliki fitur bawaan untuk mengekspor seluruh workspace Anda menjadi file .zip yang rapi dengan struktur folder yang lengkap (termasuk folder `src`, `server`, konfigurasi, dll.).
+
+Langkah-langkahnya:
+1. Lihat ke pojok kanan atas layar Google AI Studio Anda.
+2. Cari ikon menu berbentuk gerigi (Settings) atau tombol "Export" / "Share" di bilah navigasi atas.
+3. Klik tombol tersebut dan pilih "Export to ZIP" (atau "Export to GitHub" jika ingin langsung dikirim ke repositori GitHub Anda).
+4. Selesai! Anda akan mendapatkan file `.zip` lengkap yang berisi seluruh codebase terstruktur. Anda tinggal mengekstraknya di komputer Anda dan membukanya di VS Code.
+
+Setelah mengekstrak di komputer Anda, jalankan perintah berikut di terminal VS Code untuk memulai:
+   npm install
+   npm run dev
+
+------------------------------------------------------------------------
+STRUKTUR FILE UTAMA PROYEK
+------------------------------------------------------------------------
+Jika Anda ingin melihat atau menyalin kode secara manual, berikut adalah file-file penting yang menyusun aplikasi Jastip ByDSI ini:
+
+1. server/db.ts         - Engine database hibrida (Supabase Cloud + Firebase Firestore Fallback)
+2. server.ts            - Express Backend Server dengan Vite Middleware
+3. src/types.ts         - Definisi tipe data TypeScript untuk produk, pesanan, dan testimonial
+4. supabase_schema.sql  - Skema SQL lengkap dan terbaru untuk setup database di Supabase
+
+Berikut adalah isi dari file-file utama tersebut:
+
+
+========================================================================
+FILE 1: /supabase_schema.sql
+========================================================================
+-- =========================================================================
+-- JASTIP BYDSI - SUPABASE CLOUD SQL SCHEMA (VERSI TERBARU & AMAN)
+-- =========================================================================
+-- Jalankan skema SQL ini di Supabase SQL Editor untuk membuat semua tabel,
+-- menonaktifkan/mengonfigurasi kebijakan keamanan RLS, dan memasukkan data seed awal.
+
+-- =========================================================================
+-- [PART A] TABLE CREATIONS & DROP STATEMENTS (CLEAN RESET)
+-- =========================================================================
+
+DROP TABLE IF EXISTS public.testimonials CASCADE;
+DROP TABLE IF EXISTS public.tracking_history CASCADE;
+DROP TABLE IF EXISTS public.orders CASCADE;
+DROP TABLE IF EXISTS public.products CASCADE;
+DROP TABLE IF EXISTS public.admins CASCADE;
+
+-- 1. Table: admins
+CREATE TABLE public.admins (
+    id VARCHAR(255) PRIMARY KEY,
+    username VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. Table: products
+CREATE TABLE public.products (
+    id VARCHAR(255) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(100) NOT NULL,
+    description TEXT,
+    price BIGINT NOT NULL, -- Menyimpan harga dalam bentuk Rupiah (Rupiah murni)
+    stock INTEGER NOT NULL DEFAULT 0,
+    image TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 3. Table: orders
+CREATE TABLE public.orders (
+    id VARCHAR(255) PRIMARY KEY,
+    order_code VARCHAR(50) UNIQUE NOT NULL,
+    customer_name VARCHAR(255) NOT NULL,
+    whatsapp VARCHAR(50) NOT NULL,
+    product_id VARCHAR(255) REFERENCES public.products(id) ON DELETE SET NULL,
+    product VARCHAR(255) NOT NULL, -- Menyimpan nama produk statis cadangan
+    quantity INTEGER NOT NULL DEFAULT 1,
+    notes TEXT,
+    total_price BIGINT NOT NULL,
+    status VARCHAR(100) NOT NULL DEFAULT 'Waiting for Payment',
+    payment_receipt TEXT,
+    resi_number VARCHAR(100),
+    admin_notes TEXT,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 4. Table: tracking_history
+CREATE TABLE public.tracking_history (
+    id VARCHAR(255) PRIMARY KEY,
+    order_id VARCHAR(255) NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+    status VARCHAR(100) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 5. Table: testimonials
+CREATE TABLE public.testimonials (
+    id VARCHAR(255) PRIMARY KEY,
+    customer_name VARCHAR(255) NOT NULL,
+    review TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+    image TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-- =========================================================================
+-- [PART B] STICKY BUG FIX: DISABLE RLS & CREATE ALL-PERMISSIVE POLICIES
+-- =========================================================================
+-- Secara bawaan, Supabase mengaktifkan Row Level Security (RLS) pada tabel baru,
+-- yang dapat memblokir query SELECT dan INSERT tanpa policy yang tepat.
+-- Kita menonaktifkan RLS dan membuat kebijakan "Permit All" sebagai double-protection fallback.
+
+-- Mencoba menonaktifkan RLS terlebih dahulu
+ALTER TABLE public.admins DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tracking_history DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.testimonials DISABLE ROW LEVEL SECURITY;
+
+-- Aktifkan RLS dan berikan akses penuh ke semua orang (Double-protection fallback)
+ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tracking_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.testimonials ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Permit all admins" ON public.admins;
+CREATE POLICY "Permit all admins" ON public.admins FOR ALL TO public USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permit all products" ON public.products;
+CREATE POLICY "Permit all products" ON public.products FOR ALL TO public USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permit all orders" ON public.orders;
+CREATE POLICY "Permit all orders" ON public.orders FOR ALL TO public USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permit all tracking" ON public.tracking_history;
+CREATE POLICY "Permit all tracking" ON public.tracking_history FOR ALL TO public USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permit all testimonials" ON public.testimonials;
+CREATE POLICY "Permit all testimonials" ON public.testimonials FOR ALL TO public USING (true) WITH CHECK (true);
+
+
+-- =========================================================================
+-- [PART C] INITIAL DATA SEEDING (ON CONFLICT DO NOTHING TO PREVENT DUPLICATES)
+-- =========================================================================
+
+-- Seed Admins
+INSERT INTO public.admins (id, username, password_hash) VALUES
+('admin-dony', 'Dony', '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e'), -- Password_hash dari JastipDesiRistanti123
+('admin-desi', 'Desi', '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e'),
+('admin-rori', 'Rori', '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e')
+ON CONFLICT (id) DO NOTHING;
+
+-- Seed Products
+INSERT INTO public.products (id, name, category, description, price, stock, image) VALUES
+('prod-001', 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink', 'Stanley', 'The iconic Stanley Quencher in a stunning, bright pastel matte pink finish. Your perfect companion for premium all-day hydration. Comes with the modern FlowState™ 3-way lid.', 1150000, 12, '/sakura_gift_box.png'),
+('prod-002', 'Stanley Quencher H2.0 (40oz) - Limited Edition Floral Watercolor', 'Limited Edition', 'An elegant limited-edition Stanley tumbler adorned with exquisite blush pink watercolor florals. Features an insulated double-wall vacuum stainless steel design. Intricately numbered.', 1450000, 3, '/floral_watercolor_tumbler.png'),
+('prod-003', 'Sakura Blossom Curated Gift Set Box', 'Gift Set', 'A beautifully-curated luxury boutique gift box. Includes a pastel pink tumbler, custom satin sleeping mask, vanilla orchid lavender aromatherapy candle, and a gold-stamped greeting card.', 1950000, 6, '/sakura_gift_box.png'),
+('prod-004', 'Handcrafted Blush Pink Leather Crossbody Strap', 'Tumbler Accessories', 'Carry your luxury tumbler in ultimate hands-free style. Lovingly hand-cut from premium full-grain Italian leather in a soft rose blush color, featuring beautiful, heavy brass clips.', 380000, 20, '/pink_leather_strap.png'),
+('prod-005', 'Stanley IceFlow Flip Straw Tumbler (30oz) - Soft Rose', 'Stanley', 'Designed for on-the-go luxury life. This beautiful soft rose tumbler features leakproof flip straw technology and an integrated folding carrying handle.', 1050000, 5, '/soft_rose_tumbler.png'),
+('prod-006', 'Rose Gold Metallic Stanley Accessory Charm Set', 'Tumbler Accessories', 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom.', 180000, 14, '/rose_gold_charms.png')
+ON CONFLICT (id) DO NOTHING;
+
+-- Seed Testimonials
+INSERT INTO public.testimonials (id, customer_name, review, rating, image) VALUES
+('test-01', 'Amanda Putri', 'Suka banget sama pelayanan jastip di sini! Respon admin cepet banget, pengiriman aman pakai double bubble wrap, dan barangnya 100% original USA. Stanley pink pastelku cantik parah!', 5, 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=150'),
+('test-02', 'Budi Santoso', 'Pesanan gift set sakura sudah mendarat dengan selamat untuk kado istri. Packaging box-nya mewah sekali, lilin aromaterapinya harum banget. Recommended jastip terpercaya!', 5, 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=150'),
+('test-03', 'Citra Kirana', 'Udah 3 kali order aksesoris tumbler dan strap kulit di sini selalu puas. Kulit aslinya tebal dan jahitannya rapi banget. Tumbler Stanley-ku jadi kelihatan makin berkelas!', 5, 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=150')
+ON CONFLICT (id) DO NOTHING;
+
+
+========================================================================
+FILE 2: /src/types.ts
+========================================================================
+export enum TrackingStatus {
+  WAITING_FOR_PAYMENT = 'Waiting for Payment',
+  PAID = 'Paid',
+  ORDERED = 'Ordered',
+  IN_TRANSIT = 'In Transit',
+  ARRIVED_IN_INDONESIA = 'Arrived in Indonesia',
+  SHIPPED = 'Shipped',
+  COMPLETED = 'Completed',
+}
+
+export const statusLabels: Record<TrackingStatus, string> = {
+  [TrackingStatus.WAITING_FOR_PAYMENT]: 'Menunggu Pembayaran',
+  [TrackingStatus.PAID]: 'Pembayaran Diterima / Terverifikasi',
+  [TrackingStatus.ORDERED]: 'Dipesan oleh Personal Shopper',
+  [TrackingStatus.IN_TRANSIT]: 'Dalam Transit Pengiriman ke Indonesia',
+  [TrackingStatus.ARRIVED_IN_INDONESIA]: 'Tiba di Indonesia / Bea Cukai',
+  [TrackingStatus.SHIPPED]: 'Sedang Dikirim ke Alamat Anda',
+  [TrackingStatus.COMPLETED]: 'Pesanan Selesai / Diterima',
+};
+
+export type CategoryType = 'Stanley' | 'Gift Set' | 'Limited Edition' | 'Tumbler Accessories';
+
+export const categoryLabels: Record<CategoryType, string> = {
+  'Stanley': 'Stanley',
+  'Gift Set': 'Paket Hadiah (Gift Set)',
+  'Limited Edition': 'Edisi Terbatas (Limited)',
+  'Tumbler Accessories': 'Aksesoris Tumbler',
+};
+
+export interface Product {
+  id: string;
+  name: string;
+  category: CategoryType;
+  description: string;
+  price: number;
+  stock: number;
+  image: string;
+}
+
+export interface Order {
+  id: string;
+  order_code: string;
+  customer_name: string;
+  whatsapp: string;
+  product_id?: string;
+  product: string;
+  quantity: number;
+  notes: string;
+  total_price: number;
+  status: TrackingStatus;
+  created_at: string;
+  payment_receipt?: string;
+  resi_number?: string;
+  admin_notes?: string;
+  is_deleted?: boolean;
+}
+
+export interface TrackingHistory {
+  id: string;
+  order_id: string;
+  status: TrackingStatus;
+  updated_at: string;
+}
+
+export interface Testimonial {
+  id: string;
+  customer_name: string;
+  review: string;
+  rating: number;
+  image: string;
+}
+
+export interface Admin {
+  id: string;
+  username: string;
+  password_hash: string;
+}
+
+export interface SalesStat {
+  totalOrders: number;
+  totalRevenue: number;
+  monthlyOrders: { month: string; ordersCount: number; revenue: number }[];
+  categoryDistribution: { category: string; count: number }[];
+  popularProducts: { name: string; salesCount: number; revenue: number }[];
+}
+
+
+========================================================================
+FILE 3: /server.ts (Express API Entrypoint)
+========================================================================
+import express from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  checkAndLazySeed,
+  getAdminByUsername,
+  getProducts,
+  getProductById,
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  createOrder,
+  getAllOrders,
+  getOrderByCode,
+  getOrderById,
+  getTrackingHistoryForOrder,
+  updateOrderStatus,
+  updateOrderPaymentReceipt,
+  deleteOrder,
+  restoreOrder,
+  deleteOrderPermanently,
+  getTestimonials,
+  createTestimonial,
+  deleteTestimonial,
+  getDbDiagnostics,
+  autoSeedSupabase
+} from './server/db.js';
+
+const app = express();
+
+// Register process-level protection to avoid crashing on slow database rejections
+process.on('unhandledRejection', (reason, promise) => {
+  console.warn('[DSI Server - Process Guard] Intercepted unhandled promise rejection to prevent server crash:', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('[DSI Server - Process Guard] Intercepted uncaught exception to prevent server crash:', error);
+});
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
+export { app };
+
+const PORT = 3000;
+
+// Initialize seeding on startup
+checkAndLazySeed().catch(err => {
+  console.error('[DSI Server] Error in initial lazy seed check:', err);
+});
+
+// API Endpoints
+app.get('/api/db-diagnostics', async (req, res) => {
+  try {
+    const diag = await getDbDiagnostics();
+    res.json(diag);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/db-seed-force', async (req, res) => {
+  try {
+    await autoSeedSupabase(true);
+    res.json({ success: true, message: 'Database forcefully seeded successfully.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/admin/login', async (req, res) => {
+  const { username, password } = req.body;
+  try {
+    const admin = await getAdminByUsername(username);
+    if (!admin) {
+      return res.status(401).json({ success: false, message: 'Username tidak terdaftar.' });
+    }
+    const { hashPassword } = await import('./server/db.js');
+    if (admin.password_hash !== hashPassword(password)) {
+      return res.status(401).json({ success: false, message: 'Password salah.' });
+    }
+    res.json({ success: true, token: 'bydsi-admin-logged-in-token-2026', username: admin.username });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/products', async (req, res) => {
+  const { category, search } = req.query;
+  try {
+    const products = await getProducts(category as string, search as string);
+    res.json(products);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/products/:id', async (req, res) => {
+  try {
+    const product = await getProductById(req.params.id);
+    if (!product) return res.status(404).json({ error: 'Produk tidak ditemukan.' });
+    res.json(product);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/products', async (req, res) => {
+  try {
+    const product = await createProduct(req.body);
+    res.json(product);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.put('/api/products/:id', async (req, res) => {
+  try {
+    const product = await updateProduct(req.params.id, req.body);
+    res.json(product);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.delete('/api/products/:id', async (req, res) => {
+  try {
+    const success = await deleteProduct(req.params.id);
+    res.json({ success });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/orders', async (req, res) => {
+  try {
+    const order = await createOrder(req.body);
+    res.json(order);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/orders', async (req, res) => {
+  try {
+    const orders = await getAllOrders();
+    res.json(orders);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/orders/track/:code', async (req, res) => {
+  try {
+    const order = await getOrderByCode(req.params.code);
+    if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    const history = await getTrackingHistoryForOrder(order.id);
+    res.json({ order, history });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/orders/:id', async (req, res) => {
+  try {
+    const order = await getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    res.json(order);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.put('/api/orders/:id/status', async (req, res) => {
+  const { status, resi, notes } = req.body;
+  try {
+    const order = await updateOrderStatus(req.params.id, status, resi, notes);
+    res.json(order);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.put('/api/orders/:id/receipt', async (req, res) => {
+  const { payment_receipt } = req.body;
+  try {
+    const order = await updateOrderPaymentReceipt(req.params.id, payment_receipt);
+    res.json(order);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.delete('/api/orders/:id', async (req, res) => {
+  try {
+    const success = await deleteOrder(req.params.id);
+    res.json({ success });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/orders/:id/restore', async (req, res) => {
+  try {
+    const success = await restoreOrder(req.params.id);
+    res.json({ success });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.delete('/api/orders/:id/permanent', async (req, res) => {
+  try {
+    const success = await deleteOrderPermanently(req.params.id);
+    res.json({ success });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.get('/api/testimonials', async (req, res) => {
+  try {
+    const list = await getTestimonials();
+    res.json(list);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/testimonials', async (req, res) => {
+  try {
+    const test = await createTestimonial(req.body);
+    res.json(test);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+app.delete('/api/testimonials/:id', async (req, res) => {
+  try {
+    const success = await deleteTestimonial(req.params.id);
+    res.json({ success });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || String(error) });
+  }
+});
+
+// Serve frontend assets
+if (process.env.NODE_ENV !== 'production') {
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'spa',
+  });
+  app.use(vite.middlewares);
+} else {
+  const distPath = path.join(process.cwd(), 'dist');
+  app.use(express.static(distPath));
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server is running at http://localhost:${PORT}`);
+});

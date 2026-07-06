@@ -20,6 +20,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
   // Form fields
   const [name, setName] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
+  const [email, setEmail] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState('');
 
@@ -63,6 +64,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
         body: JSON.stringify({
           customer_name: name.trim(),
           whatsapp: whatsapp.trim(),
+          customer_email: email.trim() || undefined,
           product_id: chosenProduct.id,
           quantity: Number(quantity),
           notes: notes.trim(),
@@ -345,6 +347,20 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1.5">
+                Alamat Email (Opsional, untuk Notifikasi Otomatis)
+              </label>
+              <input
+                id="checkout-email-input"
+                type="email"
+                placeholder="clarissa.putri@gmail.com"
+                className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
             </div>
 
             <div>

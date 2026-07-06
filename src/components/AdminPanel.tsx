@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  PieChart, Pie, Cell, Legend
+  PieChart, Pie, Cell, Legend, LineChart, Line
 } from 'recharts';
 import { Product, Order, Testimonial, TrackingStatus, SalesStat, CategoryType, categoryLabels, statusLabels } from '../types';
 
@@ -22,6 +22,16 @@ interface AdminPanelProps {
 }
 
 const CATEGORIES: CategoryType[] = ['Stanley', 'Gift Set', 'Limited Edition', 'Tumbler Accessories'];
+
+const STATUS_ORDER = [
+  TrackingStatus.WAITING_FOR_PAYMENT,
+  TrackingStatus.PAID,
+  TrackingStatus.ORDERED,
+  TrackingStatus.IN_TRANSIT,
+  TrackingStatus.ARRIVED_IN_INDONESIA,
+  TrackingStatus.SHIPPED,
+  TrackingStatus.COMPLETED,
+];
 
 const ADMIN_TAB_LABELS = {
   dashboard: 'Dashboard',
@@ -65,10 +75,10 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       const res = await fetch('/api/db-seed?force=true', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ force: true })
+        body: JSON.stringify({ force: true }),
+        credentials: 'include'
       });
 
       const resData = await res.json();
@@ -99,12 +109,14 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
   // 4 Premium Power Features States
   const [receiptLightbox, setReceiptLightbox] = useState<string | null>(null);
+  const [receiptLightboxOrder, setReceiptLightboxOrder] = useState<Order | null>(null);
   
   // Detailed Status Form States (for custom notes and tracking numbers)
   const [detailedStatusOrder, setDetailedStatusOrder] = useState<Order | null>(null);
   const [dstStatus, setDstStatus] = useState<TrackingStatus>(TrackingStatus.WAITING_FOR_PAYMENT);
   const [dstResi, setDstResi] = useState('');
   const [dstNotes, setDstNotes] = useState('');
+  const [pendingBackwardStatus, setPendingBackwardStatus] = useState<TrackingStatus | null>(null);
 
   // WhatsApp quick notification templates helper
   const [waModalOrder, setWaModalOrder] = useState<Order | null>(null);
@@ -179,8 +191,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   };
 
   const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`
+    'Content-Type': 'application/json'
   };
 
   const loadAllData = async (isBackground = false) => {
@@ -189,7 +200,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     try {
       // Db Status check
       try {
-        const rDbStatus = await fetch('/api/db-status');
+        const rDbStatus = await fetch('/api/db-status', { credentials: 'include' });
         if (rDbStatus.ok) {
           const dataStatus = await rDbStatus.json();
           setDbStatus(dataStatus);
@@ -199,23 +210,23 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       }
 
       // Products
-      const rProds = await fetch('/api/products');
+      const rProds = await fetch('/api/products', { credentials: 'include' });
       const dataProds = await rProds.json();
       setProducts(dataProds);
 
       // Orders
-      const rOrders = await fetch('/api/orders', { headers });
+      const rOrders = await fetch('/api/orders', { headers, credentials: 'include' });
       const dataOrders = await rOrders.json();
       if (!rOrders.ok) throw new Error(dataOrders.error || 'Failed to sync orders.');
       setOrders(dataOrders);
 
       // Testimonials
-      const rTestis = await fetch('/api/testimonials');
+      const rTestis = await fetch('/api/testimonials', { credentials: 'include' });
       const dataTestis = await rTestis.json();
       setTestimonials(dataTestis);
 
       // Stats
-      const rStats = await fetch('/api/stats', { headers });
+      const rStats = await fetch('/api/stats', { headers, credentials: 'include' });
       const dataStats = await rStats.json();
       if (!rStats.ok) throw new Error(dataStats.error || 'Failed to load sales database stats.');
       setStats(dataStats);
@@ -283,6 +294,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
           stock: Number(pStock),
           image: pImage,
         }),
+        credentials: 'include'
       });
 
       if (!res.ok) {
@@ -307,7 +319,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         try {
           const res = await fetch(`/api/products/${id}`, {
             method: 'DELETE',
-            headers
+            headers,
+            credentials: 'include'
           });
           if (!res.ok) {
             const err = await res.json();
@@ -330,7 +343,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         try {
           const res = await fetch(`/api/orders/${id}`, {
             method: 'DELETE',
-            headers
+            headers,
+            credentials: 'include'
           });
           if (!res.ok) {
             const err = await res.json();
@@ -353,7 +367,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         try {
           const res = await fetch(`/api/orders/${id}/permanent`, {
             method: 'DELETE',
-            headers
+            headers,
+            credentials: 'include'
           });
           if (!res.ok) {
             const err = await res.json();
@@ -376,7 +391,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         try {
           const res = await fetch(`/api/orders/${id}/restore`, {
             method: 'POST',
-            headers
+            headers,
+            credentials: 'include'
           });
           if (!res.ok) {
             const err = await res.json();
@@ -396,7 +412,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       const res = await fetch(`/api/orders/${orderId}/status`, {
         method: 'PUT',
         headers,
-        body: JSON.stringify({ status })
+        body: JSON.stringify({ status }),
+        credentials: 'include'
       });
       if (!res.ok) {
         const err = await res.json();
@@ -421,7 +438,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
           status: dstStatus,
           resi_number: dstResi,
           admin_notes: dstNotes
-        })
+        }),
+        credentials: 'include'
       });
       
       if (!res.ok) {
@@ -496,7 +514,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         try {
           const res = await fetch(`/api/testimonials/${id}`, {
             method: 'DELETE',
-            headers
+            headers,
+            credentials: 'include'
           });
           if (!res.ok) {
             const err = await res.json();
@@ -577,82 +596,232 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       </div>
 
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-24">
-          <div className="w-8 h-8 border-2 border-pink-300 border-t-transparent rounded-full animate-spin mb-4"></div>
-          <p className="text-xs font-light text-slate-400 tracking-wider">Menyelaraskan data butik... mohon tunggu sebentar</p>
-        </div>
+        activeTab === 'dashboard' ? (
+          <div className="space-y-8 animate-pulse">
+            {/* Skeletons for core metric cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="bg-slate-50 border border-slate-100 rounded-2xl p-6 h-36 flex flex-col justify-between">
+                  <div>
+                    <div className="h-2.5 w-1/3 bg-slate-200 rounded"></div>
+                    <div className="h-6 w-2/3 bg-slate-300 rounded mt-3"></div>
+                  </div>
+                  <div className="h-3 w-3/4 bg-slate-200 rounded mt-4"></div>
+                </div>
+              ))}
+            </div>
+            {/* Skeletons for status counters */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="bg-slate-50 border border-slate-100 rounded-xl p-4 h-20 flex items-center justify-between">
+                  <div className="space-y-2 flex-1">
+                    <div className="h-2 w-1/2 bg-slate-200 rounded"></div>
+                    <div className="h-4 w-1/3 bg-slate-300 rounded"></div>
+                  </div>
+                  <div className="w-8 h-8 bg-slate-200 rounded-lg"></div>
+                </div>
+              ))}
+            </div>
+            {/* Skeletons for charts */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-6 h-80"></div>
+              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-6 h-80"></div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center py-24">
+            <div className="w-8 h-8 border-2 border-pink-300 border-t-transparent rounded-full animate-spin mb-4"></div>
+            <p className="text-xs font-light text-slate-400 tracking-wider">Menyelaraskan data butik... mohon tunggu sebentar</p>
+          </div>
+        )
       ) : (
         <>
           {/* TAB 1: DASHBOARD ANALYTICS */}
           {activeTab === 'dashboard' && stats && (
             <div className="space-y-8 animate-fade-in">
-              {/* Aggregate metrics grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-405 block mb-1">Total Penjualan Kotor</p>
-                      <h4 className="text-2xl font-bold text-slate-800 tracking-wide">
+              
+              {/* First Tier: Core Financials & Orders (3 Cards) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                
+                {/* CARD 1: Total Omzet */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all duration-300">
+                  <div className="absolute top-0 right-0 w-32 h-32 bg-pink-50/10 rounded-full translate-x-12 -translate-y-12 transition-all group-hover:scale-110 duration-300"></div>
+                  <div className="flex justify-between items-start z-10">
+                    <div className="space-y-2">
+                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-400">Total Omzet (Kotor)</p>
+                      <h4 className="text-3xl font-black text-slate-800 tracking-tight">
                         Rp {stats.totalRevenue.toLocaleString('id-ID')}
                       </h4>
                     </div>
-                    <div className="p-3 bg-pink-50 rounded-xl text-pink-500">
+                    <div className="p-3.5 bg-pink-50 rounded-2xl text-pink-500 shadow-xs">
                       <DollarSign className="w-5 h-5" />
                     </div>
                   </div>
+                  
+                  {(() => {
+                    const revenueGrowth = stats.previousMonthRevenue > 0
+                      ? ((stats.currentMonthRevenue - stats.previousMonthRevenue) / stats.previousMonthRevenue) * 100
+                      : stats.currentMonthRevenue > 0 ? 100 : 0;
+                    return (
+                      <div className="mt-5 pt-4 border-t border-slate-50 flex items-center justify-between text-xs z-10">
+                        <div className="text-slate-500">
+                          Bulan berjalan: <span className="font-bold text-slate-700">Rp {stats.currentMonthRevenue.toLocaleString('id-ID')}</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {revenueGrowth > 0 ? (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-600">
+                              ▲ {Math.round(revenueGrowth)}%
+                            </span>
+                          ) : revenueGrowth < 0 ? (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600">
+                              ▼ {Math.abs(Math.round(revenueGrowth))}%
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-50 text-slate-500">
+                              0%
+                            </span>
+                          )}
+                          <span className="text-[9px] text-slate-400">vs bulan lalu</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-405 block mb-1">Jumlah Reservasi</p>
-                      <h4 className="text-2xl font-bold text-slate-800 tracking-wide">
-                        {stats.totalOrders} Unit
+                {/* CARD 2: Total Reservasi Pesanan */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all duration-300">
+                  <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-50/10 rounded-full translate-x-12 -translate-y-12 transition-all group-hover:scale-110 duration-300"></div>
+                  <div className="flex justify-between items-start z-10">
+                    <div className="space-y-2">
+                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-400">Total Reservasi Pesanan</p>
+                      <h4 className="text-3xl font-black text-slate-800 tracking-tight">
+                        {stats.totalOrders} <span className="text-sm font-semibold text-slate-400">Unit</span>
                       </h4>
                     </div>
-                    <div className="p-3 bg-indigo-50 rounded-xl text-indigo-500">
+                    <div className="p-3.5 bg-indigo-50 rounded-2xl text-indigo-500 shadow-xs">
                       <ShoppingBag className="w-5 h-5" />
                     </div>
                   </div>
+                  
+                  {(() => {
+                    const ordersGrowth = stats.previousMonthOrders > 0
+                      ? ((stats.currentMonthOrders - stats.previousMonthOrders) / stats.previousMonthOrders) * 100
+                      : stats.currentMonthOrders > 0 ? 100 : 0;
+                    return (
+                      <div className="mt-5 pt-4 border-t border-slate-50 flex items-center justify-between text-xs z-10">
+                        <div className="text-slate-500">
+                          Bulan berjalan: <span className="font-bold text-slate-700">{stats.currentMonthOrders} unit</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {ordersGrowth > 0 ? (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-600">
+                              ▲ {Math.round(ordersGrowth)}%
+                            </span>
+                          ) : ordersGrowth < 0 ? (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600">
+                              ▼ {Math.abs(Math.round(ordersGrowth))}%
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-50 text-slate-500">
+                              0%
+                            </span>
+                          )}
+                          <span className="text-[9px] text-slate-400">vs bulan lalu</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-405 block mb-1">Rata-rata Pembelian</p>
-                      <h4 className="text-2xl font-bold text-slate-800 tracking-wide">
-                        Rp {stats.totalOrders > 0 
-                          ? Math.round(stats.totalRevenue / stats.totalOrders).toLocaleString('id-ID')
-                          : '0'}
+                {/* CARD 3: Rata-rata Nilai Pesanan (AOV) */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all duration-300">
+                  <div className="absolute top-0 right-0 w-32 h-32 bg-teal-50/10 rounded-full translate-x-12 -translate-y-12 transition-all group-hover:scale-110 duration-300"></div>
+                  <div className="flex justify-between items-start z-10">
+                    <div className="space-y-2">
+                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-400">Rata-rata Nilai Pesanan (AOV)</p>
+                      <h4 className="text-3xl font-black text-slate-800 tracking-tight">
+                        Rp {(stats.totalOrders > 0 ? Math.round(stats.totalRevenue / stats.totalOrders) : 0).toLocaleString('id-ID')}
                       </h4>
                     </div>
-                    <div className="p-3 bg-teal-50 rounded-xl text-teal-600">
+                    <div className="p-3.5 bg-teal-50 rounded-2xl text-teal-600 shadow-xs">
                       <TrendingUp className="w-5 h-5" />
                     </div>
                   </div>
+                  
+                  <div className="mt-5 pt-4 border-t border-slate-50 flex items-center justify-between text-xs z-10 text-slate-400 leading-relaxed">
+                    <span>Diperoleh dari total omzet dibagi jumlah reservasi valid.</span>
+                  </div>
                 </div>
 
-                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="text-[10px] tracking-widest font-extrabold uppercase text-slate-405 block mb-1">Jumlah Ulasan Masuk</p>
-                      <h4 className="text-2xl font-bold text-slate-800 tracking-wide">
-                        {testimonials.length} Ulasan
-                      </h4>
+              </div>
+
+              {/* Second Tier: Status counters */}
+              <div className="space-y-3">
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Status Alur Reservasi</p>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  
+                  {/* Menunggu Pembayaran */}
+                  <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
+                    <div className="space-y-1">
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-amber-600">Menunggu Pembayaran</p>
+                      <h5 className="text-xl font-extrabold text-slate-800">
+                        {stats.ordersByStatus['Waiting for Payment'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                      </h5>
                     </div>
-                    <div className="p-3 bg-purple-50 rounded-xl text-purple-600">
-                      <Users className="w-5 h-5" />
+                    <div className="p-2 bg-amber-50 text-amber-600 rounded-lg">
+                      <Info className="w-4 h-4" />
                     </div>
                   </div>
+
+                  {/* Diproses */}
+                  <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
+                    <div className="space-y-1">
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-indigo-600">Sedang Diproses</p>
+                      <h5 className="text-xl font-extrabold text-slate-800">
+                        {((stats.ordersByStatus['Paid'] || 0) + (stats.ordersByStatus['Ordered'] || 0) + (stats.ordersByStatus['In Transit'] || 0) + (stats.ordersByStatus['Arrived in Indonesia'] || 0))} <span className="text-xs font-medium text-slate-400">unit</span>
+                      </h5>
+                    </div>
+                    <div className="p-2 bg-indigo-50 text-indigo-500 rounded-lg">
+                      <Package className="w-4 h-4" />
+                    </div>
+                  </div>
+
+                  {/* Dikirim */}
+                  <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
+                    <div className="space-y-1">
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-blue-600">Sedang Dikirim</p>
+                      <h5 className="text-xl font-extrabold text-slate-800">
+                        {stats.ordersByStatus['Shipped'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                      </h5>
+                    </div>
+                    <div className="p-2 bg-blue-50 text-blue-500 rounded-lg">
+                      <ExternalLink className="w-4 h-4" />
+                    </div>
+                  </div>
+
+                  {/* Selesai */}
+                  <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
+                    <div className="space-y-1">
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-650">Selesai / Diterima</p>
+                      <h5 className="text-xl font-extrabold text-slate-800">
+                        {stats.ordersByStatus['Completed'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                      </h5>
+                    </div>
+                    <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg">
+                      <CheckCircle className="w-4 h-4" />
+                    </div>
+                  </div>
+
                 </div>
               </div>
 
-              {/* Graphic Visualiser graphs charts */}
-              <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
-                {/* Revenue trends */}
-                <div className="lg:col-span-3 bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                  <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
-                    <BarChart2 className="w-4 h-4 text-pink-400" /> Tren Penjualan Bulanan (Omset)
+              {/* Bento Grid: Charts visualizations */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                
+                {/* Chart 1: Tren Omset Bulanan */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
+                  <h4 className="text-xs font-extrabold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
+                    <BarChart2 className="w-4 h-4 text-pink-400" /> Tren Omset Bulanan (Omset)
                   </h4>
                   {stats.monthlyOrders.length === 0 ? (
                     <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
@@ -677,26 +846,71 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   )}
                 </div>
 
-                {/* Category volume distribution */}
-                <div className="lg:col-span-2 bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between">
+                {/* Chart 2: Tren Reservasi Harian (30 Hari Terakhir) */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
+                  <h4 className="text-xs font-extrabold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-indigo-400" /> Tren Reservasi Harian (30 Hari Terakhir)
+                  </h4>
+                  {stats.dailyOrders30d.length === 0 ? (
+                    <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
+                      Belum ada data transaksi harian.
+                    </div>
+                  ) : (
+                    <div className="h-72 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={stats.dailyOrders30d} margin={{ top: 10, right: 10, left: 10, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                          <XAxis 
+                            dataKey="date" 
+                            tick={{ fontSize: 8 }} 
+                            stroke="#94a3b8" 
+                            tickFormatter={(val: string) => {
+                              try {
+                                const d = new Date(val);
+                                return `${d.getDate()}/${d.getMonth() + 1}`;
+                              } catch (e) {
+                                return val;
+                              }
+                            }}
+                          />
+                          <YAxis yAxisId="left" tick={{ fontSize: 9 }} stroke="#FF80DF" />
+                          <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 9 }} stroke="#6366f1" />
+                          <Tooltip 
+                            formatter={(value: any, name: string) => {
+                              if (name === "revenue") return [`Rp ${value.toLocaleString('id-ID')}`, 'Omset'];
+                              return [`${value} Unit`, 'Reservasi'];
+                            }}
+                            labelStyle={{ fontSize: 11, fontWeight: 'bold' }}
+                            contentStyle={{ fontSize: 11, borderRadius: '8px', border: '1px solid #fbcfe8' }}
+                          />
+                          <Line yAxisId="left" type="monotone" dataKey="revenue" stroke="#FF80DF" strokeWidth={2.5} activeDot={{ r: 6 }} dot={{ r: 2 }} />
+                          <Line yAxisId="right" type="monotone" dataKey="ordersCount" stroke="#6366f1" strokeWidth={2} dot={{ r: 2 }} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                {/* Chart 3: Proporsi Kategori Jastip */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm flex flex-col justify-between">
                   <div>
-                    <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
-                      <Package className="w-4 h-4 text-pink-400" /> Minat Kategori Produk
+                    <h4 className="text-xs font-extrabold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
+                      <Package className="w-4 h-4 text-pink-400" /> Proporsi Kategori Jastip
                     </h4>
                     {stats.categoryDistribution.length === 0 ? (
                       <div className="h-48 flex items-center justify-center text-slate-350 text-xs text-center">
                         Belum ada distribusi minat produk.
                       </div>
                     ) : (
-                      <div className="h-56 w-full flex justify-center items-center">
+                      <div className="h-64 w-full flex justify-center items-center">
                         <ResponsiveContainer width="100%" height="100%">
                           <PieChart>
                             <Pie
                               data={stats.categoryDistribution}
                               cx="50%"
                               cy="50%"
-                              innerRadius={60}
-                              outerRadius={80}
+                              innerRadius={55}
+                              outerRadius={75}
                               paddingAngle={4}
                               dataKey="count"
                               nameKey="category"
@@ -705,23 +919,62 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                                 <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                               ))}
                             </Pie>
-                            <Tooltip formatter={(value: any, name: any) => [value, categoryLabels[name as CategoryType] || name]} />
-                            <Legend formatter={(value: any) => categoryLabels[value as CategoryType] || value} wrapperStyle={{ fontSize: 10 }} />
+                            <Tooltip formatter={(value: any, name: any) => [`${value} Unit`, categoryLabels[name as CategoryType] || name]} />
+                            <Legend formatter={(value: any) => categoryLabels[value as CategoryType] || value} wrapperStyle={{ fontSize: 9 }} />
                           </PieChart>
                         </ResponsiveContainer>
                       </div>
                     )}
                   </div>
                 </div>
+
+                {/* Chart 4: Produk Terpopuler */}
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
+                  <h4 className="text-xs font-extrabold tracking-widest uppercase text-slate-800 mb-6 flex items-center gap-2">
+                    <ShoppingBag className="w-4 h-4 text-pink-400" /> Produk Terpopuler (Unit Reservasi)
+                  </h4>
+                  {stats.popularProducts.length === 0 ? (
+                    <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
+                      Belum ada data produk populer.
+                    </div>
+                  ) : (
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={stats.popularProducts} layout="vertical" margin={{ top: 10, right: 10, left: 10, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                          <XAxis type="number" tick={{ fontSize: 10 }} stroke="#94a3b8" />
+                          <YAxis 
+                            type="category" 
+                            dataKey="name" 
+                            tick={{ fontSize: 8 }} 
+                            stroke="#94a3b8" 
+                            width={90}
+                            tickFormatter={(text: string) => text.length > 15 ? text.substring(0, 15) + '...' : text}
+                          />
+                          <Tooltip 
+                            formatter={(value: any, name: string) => {
+                              if (name === "salesCount") return [`${value} Unit`, 'Terjual'];
+                              return [`Rp ${value.toLocaleString('id-ID')}`, 'Revenue'];
+                            }}
+                            labelStyle={{ fontSize: 10, fontWeight: 'bold' }}
+                            contentStyle={{ fontSize: 11, borderRadius: '8px', border: '1px solid #fbcfe8' }}
+                          />
+                          <Bar dataKey="salesCount" fill="#FFB3EC" radius={[0, 4, 4, 0]} barSize={15} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
               </div>
 
-              {/* Popular Products Curation Board */}
+              {/* Popular Products Curation Table */}
               <div className="bg-white border border-pink-50 rounded-2xl p-6 shadow-sm">
-                <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-4">Produk Paling Banyak Dipesan</h4>
+                <h4 className="text-xs font-extrabold tracking-widest uppercase text-slate-800 mb-4">Produk Paling Banyak Dipesan</h4>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-pink-100 text-[10px] uppercase tracking-widest text-slate-404">
+                      <tr className="border-b border-pink-100 text-[10px] uppercase tracking-widest text-slate-400">
                         <th className="py-3 font-semibold">Nama Produk</th>
                         <th className="py-3 font-semibold text-center">Unit Direservasi</th>
                         <th className="py-3 font-semibold text-right">Omset Kotor</th>
@@ -730,7 +983,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <tbody className="divide-y divide-slate-50 text-xs">
                       {stats.popularProducts.map((p, idx) => (
                         <tr key={idx} className="hover:bg-slate-50/20">
-                          <td className="py-4.5 font-medium text-slate-705">{p.name}</td>
+                          <td className="py-4.5 font-medium text-slate-700">{p.name}</td>
                           <td className="py-4.5 text-center font-bold text-slate-800">{p.salesCount} unit</td>
                           <td className="py-4.5 text-right font-bold text-rose-500">
                             Rp {p.revenue.toLocaleString('id-ID')}
@@ -1212,14 +1465,43 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                           {/* Lightbox Trigger if payment receipt is attached */}
                           {o.payment_receipt ? (
-                            <button
-                              id={`view-receipt-${o.id}`}
-                              type="button"
-                              onClick={() => setReceiptLightbox(o.payment_receipt)}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-100 rounded-full transition-all font-semibold text-[10px] cursor-pointer"
-                            >
-                              <Eye className="w-3 h-3" /> Bukti Bayar Terlampir 📎
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <button
+                                id={`view-receipt-${o.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setReceiptLightbox(o.payment_receipt);
+                                  setReceiptLightboxOrder(o);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-100 rounded-full transition-all font-semibold text-[10px] cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" /> Bukti Bayar Terlampir 📎
+                              </button>
+
+                              {o.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-600 border border-amber-200 rounded-full font-bold text-[10px]">
+                                    ⚠️ Bukti Belum Diverifikasi
+                                  </span>
+                                  <button
+                                    id={`verify-receipt-${o.id}`}
+                                    type="button"
+                                    onClick={async () => {
+                                      if (confirm(`Verifikasi pembayaran untuk pesanan ${o.order_code}? Status akan diubah menjadi 'Paid' (Pembayaran Diterima).`)) {
+                                        await handleUpdateOrderStatus(o.id, TrackingStatus.PAID);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full transition-all font-bold text-[10px] cursor-pointer shadow-2xs"
+                                  >
+                                    <Check className="w-3 h-3" /> Verifikasi Pembayaran
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-full font-bold text-[10px]">
+                                  ✅ Bukti Terverifikasi
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-50 text-slate-400 border border-slate-100 rounded-full text-[10px] italic">
                               Belum unggah bukti
@@ -1428,10 +1710,29 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
               />
             </div>
             
-            <div className="mt-4 pt-3 border-t border-rose-50 text-center shrink-0">
-              <p className="text-[11px] text-slate-500 font-light">
+            <div className="mt-4 pt-3 border-t border-rose-50 shrink-0 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+              <p className="text-[11px] text-slate-500 font-light max-w-xs leading-relaxed">
                 Periksa kesesuaian nilai nominal transfer Bank sesuai tagihan pesanan sebelum memperbarui status ke "Pembayaran Berhasil / Diproses".
               </p>
+              {receiptLightboxOrder && receiptLightboxOrder.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+                <button
+                  id="lightbox-verify-btn"
+                  type="button"
+                  onClick={async () => {
+                    await handleUpdateOrderStatus(receiptLightboxOrder.id, TrackingStatus.PAID);
+                    // Update order locally in current lightbox state
+                    setReceiptLightboxOrder({ ...receiptLightboxOrder, status: TrackingStatus.PAID });
+                    setReceiptLightbox(null); // Close the lightbox on verify
+                  }}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-sm active:scale-95 shrink-0"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" /> Verifikasi & Tandai Paid
+                </button>
+              ) : (
+                <span className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-750 border border-emerald-200 rounded-xl font-bold text-xs shrink-0">
+                  ✓ Pembayaran Terverifikasi (Paid)
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1470,7 +1771,16 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="modal-dst-status"
                   className="w-full bg-slate-50 border border-slate-100 text-xs font-semibold uppercase rounded-xl p-3 text-slate-705 focus:outline-none focus:bg-white cursor-pointer"
                   value={dstStatus}
-                  onChange={(e) => setDstStatus(e.target.value as TrackingStatus)}
+                  onChange={(e) => {
+                    const newStatus = e.target.value as TrackingStatus;
+                    const originalIdx = STATUS_ORDER.indexOf(detailedStatusOrder.status as TrackingStatus);
+                    const newIdx = STATUS_ORDER.indexOf(newStatus);
+                    if (newIdx < originalIdx) {
+                      setPendingBackwardStatus(newStatus);
+                    } else {
+                      setDstStatus(newStatus);
+                    }
+                  }}
                 >
                   {Object.values(TrackingStatus).map((st) => (
                     <option key={st} value={st}>
@@ -1506,6 +1816,29 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 <p className="text-[9px] text-slate-404 mt-1">Catatan ini akan tersaji langsung dalam timeline halaman pelacakan klien secara real-time.</p>
               </div>
 
+              <div className="border-t border-slate-100 pt-4 mt-2">
+                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-2">Riwayat Notifikasi Otomatis</label>
+                {detailedStatusOrder.customer_email ? (
+                  <p className="text-xs text-slate-600 mb-2">
+                    <strong>Email Klien:</strong> <span className="text-pink-600 font-medium">{detailedStatusOrder.customer_email}</span>
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-400 mb-2 italic">Klien tidak mendaftarkan email untuk notifikasi otomatis.</p>
+                )}
+                
+                <div className="bg-slate-900 text-slate-300 font-mono text-[10px] p-3 rounded-xl max-h-36 overflow-y-auto space-y-1.5 scrollbar-thin">
+                  {detailedStatusOrder.notifications_log && detailedStatusOrder.notifications_log.length > 0 ? (
+                    detailedStatusOrder.notifications_log.map((log: string, idx: number) => (
+                      <div key={idx} className="border-b border-slate-800 pb-1.5 last:border-0 last:pb-0">
+                        {log}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-slate-500 italic text-center py-2">Belum ada riwayat pengiriman notifikasi untuk order ini.</div>
+                  )}
+                </div>
+              </div>
+
               <div className="flex gap-3 pt-2">
                 <button
                   id="modal-dst-cancel"
@@ -1525,6 +1858,43 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Backward Status Warning Confirmation */}
+      {pendingBackwardStatus && detailedStatusOrder && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl p-6 w-full max-w-sm border border-rose-100 shadow-2xl space-y-4 animate-scale-up text-center">
+            <div className="mx-auto w-12 h-12 bg-rose-50 rounded-full flex items-center justify-center text-rose-500 text-xl font-bold">
+              ⚠️
+            </div>
+            <h4 className="text-sm font-bold text-slate-800">Konfirmasi Mundur Status</h4>
+            <p className="text-xs text-slate-500 font-light leading-relaxed">
+              Anda akan memundurkan status pesanan dari <strong>{statusLabels[detailedStatusOrder.status as TrackingStatus] || detailedStatusOrder.status}</strong> kembali ke <strong>{statusLabels[pendingBackwardStatus] || pendingBackwardStatus}</strong>.
+            </p>
+            <p className="text-[11px] text-slate-404 font-light bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+              Tindakan memundurkan status biasanya dilakukan jika ada pembatalan atau verifikasi ulang pembayaran.
+            </p>
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingBackwardStatus(null)}
+                className="flex-1 border border-slate-200 text-slate-500 hover:text-slate-700 py-2.5 rounded-xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer bg-white"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDstStatus(pendingBackwardStatus);
+                  setPendingBackwardStatus(null);
+                }}
+                className="flex-1 bg-rose-500 hover:bg-rose-600 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider transition-all cursor-pointer"
+              >
+                Ya, Mundurkan
+              </button>
+            </div>
           </div>
         </div>
       )}
