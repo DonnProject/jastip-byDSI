@@ -50,6 +50,11 @@ import {
 } from './server/db.js';
 import { triggerOrderNotifications } from './server/notifications.js';
 
+// Fail-fast validation of JWT_SECRET at the very beginning of application startup
+if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+  throw new Error("JWT_SECRET environment variable is required but not set.");
+}
+
 const app = express();
 
 // Set trust proxy to true (critical for accurate express-rate-limit IP detection in containers/proxies)
@@ -175,7 +180,7 @@ app.post('/api/db-seed', authenticateAdmin, async (req: Request, res: Response) 
   }
 });
 
-const JWT_SECRET = process.env.JWT_SECRET || 'bydsi_premium_sourcing_jwt_secret_key_2026_default';
+const JWT_SECRET = process.env.JWT_SECRET!;
 
 // Middleware to audit admin credentials using JWT inside secure httpOnly cookie
 function authenticateAdmin(req: Request, res: Response, next: NextFunction) {

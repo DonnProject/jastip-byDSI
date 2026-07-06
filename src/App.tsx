@@ -512,7 +512,6 @@ export default function App() {
                     console.warn('Failed to clear session on server:', e);
                   }
                   setAdminToken(null);
-                  localStorage.removeItem('dsi_admin_token');
                 }} 
               />
             ) : (
