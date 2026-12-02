@@ -116,20 +116,13 @@ export default function LoadingScreen({ onComplete }: LoadingScreenProps) {
             className="absolute -inset-4 rounded-full border border-pink-200/60 pointer-events-none"
           ></motion.div>
           
-          <div className="w-16 h-16 bg-white border border-pink-100/80 rounded-full flex items-center justify-center shadow-md" style={{ width: '64px', height: '64px', backgroundColor: '#FFFFFF', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={currentStepIndex}
-                initial={{ transform: 'rotate(-45deg)', opacity: 0, scale: 0.7 }}
-                animate={{ transform: 'rotate(0deg)', opacity: 1, scale: 1 }}
-                exit={{ transform: 'rotate(45deg)', opacity: 0, scale: 0.7 }}
-                transition={{ duration: 0.3 }}
-                className="text-pink-500"
-                style={{ color: '#ec4899' }}
-              >
-                <CurrentIcon className="w-7 h-7" style={{ width: '28px', height: '28px' }} />
-              </motion.div>
-            </AnimatePresence>
+          <div className="w-24 h-24 bg-[#FFEBEF] border border-pink-200/80 rounded-2xl overflow-hidden flex items-center justify-center shadow-md" style={{ width: '96px', height: '96px', backgroundColor: '#FFEBEF', borderRadius: '16px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 6px 16px -2px rgba(219, 39, 119, 0.14)' }}>
+            <img
+              src="/assets/aistudio/image_f0a0d6f4.png"
+              alt="Jastip byDSI Logo"
+              className="w-full h-full object-cover"
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            />
           </div>
         </motion.div>
 
@@ -158,10 +151,11 @@ export default function LoadingScreen({ onComplete }: LoadingScreenProps) {
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: -15, opacity: 0 }}
               transition={{ duration: 0.3, ease: 'easeOut' }}
-              className="text-xs font-medium text-slate-500 tracking-wide line-clamp-1"
+              className="text-xs font-medium text-slate-500 tracking-wide line-clamp-1 flex items-center justify-center gap-1.5"
               style={{ fontSize: '12px', fontWeight: '500', color: '#64748b', margin: 0 }}
             >
-              {STEPS[currentStepIndex].text}
+              <CurrentIcon className="w-3.5 h-3.5 text-pink-500 shrink-0" style={{ width: '14px', height: '14px', color: '#ec4899' }} />
+              <span>{STEPS[currentStepIndex].text}</span>
             </motion.p>
           </AnimatePresence>
         </div>

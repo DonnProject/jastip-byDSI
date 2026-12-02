@@ -68,6 +68,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
   // --- UI Layout states ---
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
@@ -122,12 +123,23 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
       }
 
       const res = await fetch(`/api/products?${queryParams.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setProducts(data);
+      const rawText = await res.text();
+      let parsed: any = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        parsed = null;
       }
-    } catch (err) {
+      if (!res.ok) {
+        throw new Error(parsed?.error || `Gagal memuat produk dari server (HTTP ${res.status}).`);
+      }
+      setFetchError(null);
+      setProducts(Array.isArray(parsed) ? parsed : []);
+    } catch (err: any) {
       console.error('Error fetching boutique products:', err);
+      if (!isBackground) {
+        setFetchError(err?.message || 'Tidak dapat terhubung ke server katalog produk.');
+      }
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -380,6 +392,23 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
         <div className="flex flex-col items-center justify-center py-24 animate-fade-in">
           <div className="w-10 h-10 border-3 border-pink-300 border-t-transparent rounded-full animate-spin mb-4"></div>
           <p className="text-xs font-light text-slate-400 tracking-widest uppercase">Membuka katalog butik Jastip byDSI...</p>
+        </div>
+      ) : fetchError ? (
+        <div className="w-full max-w-xl mx-auto py-14 px-6 bg-white border border-rose-100 rounded-3xl text-center space-y-4 shadow-xs">
+          <div className="w-14 h-14 bg-rose-50 rounded-full flex items-center justify-center mx-auto text-rose-500">
+            <AlertCircle className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <h4 className="text-base font-semibold text-slate-800">Koneksi Database Katalog Bermasalah</h4>
+            <p className="text-xs text-rose-500 max-w-md mx-auto leading-relaxed">{fetchError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchProducts(false)}
+            className="px-6 py-3 bg-pink-500 hover:bg-pink-600 text-white rounded-xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Muat Ulang Katalog
+          </button>
         </div>
       ) : products.length === 0 ? (
         /* Dynamic "No Results" Friendly State */

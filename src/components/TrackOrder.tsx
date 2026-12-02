@@ -960,6 +960,11 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
               <div className="space-y-4 pt-1">
                 {/* Brand Logo & Location */}
                 <div className="text-center space-y-1">
+                  <img
+                    src="/assets/aistudio/image_f0a0d6f4.png"
+                    alt="Jastip byDSI Logo"
+                    className="w-12 h-12 rounded-xl object-cover mx-auto mb-1.5 border border-pink-200/70"
+                  />
                   <h4 className="text-sm font-extrabold text-slate-800 tracking-wider">★ JASTIP byDSI ★</h4>
                   <p className="text-[10px] text-slate-400 font-light leading-none">PREMIUM SOURCING CONCIERGE</p>
                   <p className="text-[9px] text-slate-400 uppercase">Munich Hub (DE) • Jakarta Sorting (ID)</p>

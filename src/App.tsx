@@ -179,11 +179,13 @@ export default function App() {
           <button 
             id="brand-logo-btn"
             onClick={() => setActiveTab('home')} 
-            className="flex items-center gap-2 cursor-pointer outline-none select-none text-left"
+            className="flex items-center gap-2.5 cursor-pointer outline-none select-none text-left group"
           >
-            <div className="w-9 h-9 bg-pink-100 rounded-full flex items-center justify-center border border-pink-200/50">
-              <Sparkles className="w-4 h-4 text-pink-500" />
-            </div>
+            <img
+              src="/assets/aistudio/image_f0a0d6f4.png"
+              alt="Jastip byDSI Logo"
+              className="w-11 h-11 rounded-xl object-cover border border-pink-200/70 shadow-xs shrink-0 group-hover:scale-105 transition-transform"
+            />
             <div>
               <h1 className="text-xl font-bold text-slate-800 leading-none tracking-tight">Jastip byDSI</h1>
               <span className="text-[9px] uppercase font-bold tracking-[0.2em] text-pink-400">Kurasi Premium</span>
@@ -536,10 +538,14 @@ export default function App() {
               <div className="max-w-md mx-auto px-4 py-8 animate-fade-in">
                 <div className="bg-white border border-pink-50 rounded-3xl p-6 md:p-10 shadow-sm text-slate-700">
                    <div className="text-center mb-8">
-                    <div className="w-12 h-12 bg-pink-50 border border-pink-100 rounded-full flex items-center justify-center mx-auto mb-3">
-                      <Lock className="w-5 h-5 text-pink-500" />
-                    </div>
-                    <span className="text-[9px] uppercase tracking-widest font-extrabold text-pink-400">Area Terbatas Admin</span>
+                    <img
+                      src="/assets/aistudio/image_f0a0d6f4.png"
+                      alt="Jastip byDSI Logo"
+                      className="w-16 h-16 rounded-2xl object-cover mx-auto mb-3 border border-pink-200/70 shadow-sm"
+                    />
+                    <span className="text-[9px] uppercase tracking-widest font-extrabold text-pink-400 inline-flex items-center gap-1 justify-center">
+                      <Lock className="w-3 h-3" /> Area Terbatas Admin
+                    </span>
                     <h2 className="text-xl font-light text-slate-800 tracking-widest mt-1 uppercase">Portal Admin</h2>
                     <div className="w-10 h-0.5 bg-pink-300 mx-auto mt-2"></div>
                   </div>
@@ -677,10 +683,12 @@ export default function App() {
       <footer className="bg-white border-t border-pink-50 py-12 text-center text-xs font-light text-slate-400 mt-auto">
         <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
           
-          <div className="flex justify-center items-center gap-2">
-            <div className="w-6 h-6 bg-pink-100 rounded-full flex items-center justify-center">
-              <Sparkles className="w-3 h-3 text-pink-400" />
-            </div>
+          <div className="flex justify-center items-center gap-2.5">
+            <img
+              src="/assets/aistudio/image_f0a0d6f4.png"
+              alt="Jastip byDSI Logo"
+              className="w-9 h-9 rounded-xl object-cover border border-pink-200/70 shadow-2xs"
+            />
             <span className="font-extrabold tracking-widest text-slate-800 font-mono text-[11px]">JASTIP BYDSI</span>
           </div>
 

@@ -570,9 +570,16 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       
       {/* Top Admin Navigation Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center border-b border-pink-100 pb-5 mb-8 gap-4">
-        <div>
-          <span className="text-[10px] tracking-widest font-extrabold text-pink-400 uppercase">Panel Manajemen Jastip byDSI</span>
-          <h2 className="text-2xl font-semibold tracking-wide text-slate-800">Markas Pusat Kurasi</h2>
+        <div className="flex items-center gap-3">
+          <img
+            src="/assets/aistudio/image_f0a0d6f4.png"
+            alt="Jastip byDSI Logo"
+            className="w-12 h-12 rounded-xl object-cover border border-pink-200/70 shadow-xs shrink-0"
+          />
+          <div>
+            <span className="text-[10px] tracking-widest font-extrabold text-pink-400 uppercase">Panel Manajemen Jastip byDSI</span>
+            <h2 className="text-2xl font-semibold tracking-wide text-slate-800">Markas Pusat Kurasi</h2>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           <button
@@ -2060,6 +2067,11 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
               <div className="space-y-4 pt-1">
                 {/* Brand Logo & Location */}
                 <div className="text-center space-y-1">
+                  <img
+                    src="/assets/aistudio/image_f0a0d6f4.png"
+                    alt="Jastip byDSI Logo"
+                    className="w-12 h-12 rounded-xl object-cover mx-auto mb-1.5 border border-pink-200/70"
+                  />
                   <h4 className="text-sm font-extrabold text-slate-800 tracking-wider">★ JASTIP byDSI ★</h4>
                   <p className="text-[10px] text-slate-400 font-light leading-none">PREMIUM SOURCING CONCIERGE</p>
                   <p className="text-[9px] text-slate-400 uppercase">Munich Hub (DE) • Jakarta Sorting (ID)</p>

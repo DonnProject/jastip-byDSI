@@ -657,6 +657,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
 
           <!-- Header -->
           <div class="text-center pt-2">
+            <img src="/assets/aistudio/image_f0a0d6f4.png" alt="Jastip byDSI Logo" class="w-14 h-14 rounded-2xl object-cover mx-auto mb-2.5 border border-pink-100 shadow-xs" />
             <span class="inline-block px-3 py-1 bg-rose-50 text-rose-600 font-extrabold uppercase tracking-widest rounded-full text-[8.5px] mb-2 font-mono-custom">
               AUTHENTIC SOURCE HUB
             </span>
