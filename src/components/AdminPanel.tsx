@@ -1676,47 +1676,59 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             <div className="space-y-6 animate-fade-in">
               <h3 className="text-base font-semibold text-slate-800">Repositori Ulasan Klien ({testimonials.length})</h3>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {testimonials.map((t) => (
-                  <div
-                    key={t.id}
-                    className="bg-white border border-pink-50 p-6 rounded-2xl flex flex-col justify-between shadow-xs relative"
-                  >
-                    <div>
-                      <div className="flex justify-between items-start mb-4">
-                        <div className="flex gap-0.5 text-amber-400">
-                          {[...Array(5)].map((_, idx) => (
-                            <span key={idx} className="text-lg">
-                              {idx < t.rating ? '★' : '☆'}
-                            </span>
-                          ))}
-                        </div>
-                        
-                        <button
-                          id={`del-review-${t.id}`}
-                          onClick={() => handleDeleteTestimonial(t.id)}
-                          className="p-1.5 border border-slate-100 hover:border-red-200 hover:bg-red-50 text-slate-400 hover:text-red-500 rounded-lg transition-all cursor-pointer"
-                          title="Hapus Ulasan"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <p className="text-xs font-light text-slate-500 leading-normal italic mb-6">
-                        "{t.review}"
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-3 border-t border-slate-50 pt-4">
-                      <img src={t.image} alt={t.customer_name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+              {testimonials.length === 0 ? (
+                <div className="bg-white border border-pink-50 rounded-2xl p-10 text-center text-xs text-slate-400">
+                  Belum ada ulasan pelanggan yang tersimpan.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {testimonials.map((t) => (
+                    <div
+                      key={t.id}
+                      className="bg-white border border-pink-50 p-6 rounded-2xl flex flex-col justify-between shadow-xs relative"
+                    >
                       <div>
-                        <h4 className="text-xs font-semibold text-slate-800 leading-tight">{t.customer_name}</h4>
-                        <span className="text-[9px] uppercase tracking-widest text-pink-400 font-extrabold block">Penulis Ulasan</span>
+                        <div className="flex justify-between items-start mb-4">
+                          <div className="flex gap-0.5 text-amber-400">
+                            {[...Array(5)].map((_, idx) => (
+                              <span key={idx} className="text-lg">
+                                {idx < t.rating ? '★' : '☆'}
+                              </span>
+                            ))}
+                          </div>
+                          
+                          <button
+                            id={`del-review-${t.id}`}
+                            onClick={() => handleDeleteTestimonial(t.id)}
+                            className="p-1.5 border border-slate-100 hover:border-red-200 hover:bg-red-50 text-slate-400 hover:text-red-500 rounded-lg transition-all cursor-pointer"
+                            title="Hapus Ulasan"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <p className="text-xs font-light text-slate-500 leading-normal italic mb-6">
+                          "{t.review}"
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 border-t border-slate-50 pt-4">
+                        {t.image ? (
+                          <img src={t.image} alt={t.customer_name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-pink-50 border border-pink-100 flex items-center justify-center text-pink-500 font-semibold text-xs shrink-0">
+                            {(t.customer_name || 'P').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div>
+                          <h4 className="text-xs font-semibold text-slate-800 leading-tight">{t.customer_name}</h4>
+                          <span className="text-[9px] uppercase tracking-widest text-pink-400 font-extrabold block">Penulis Ulasan</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>

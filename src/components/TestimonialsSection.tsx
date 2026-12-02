@@ -204,6 +204,14 @@ export default function TestimonialsSection() {
         <div className="flex justify-center py-10">
           <div className="w-8 h-8 border-2 border-pink-300 border-t-transparent rounded-full animate-spin"></div>
         </div>
+      ) : testimonials.length === 0 ? (
+        <div className="max-w-md mx-auto text-center py-14 px-6 bg-white/80 border border-pink-100 rounded-3xl shadow-xs">
+          <MessageSquare className="w-10 h-10 text-pink-300 mx-auto mb-3" />
+          <h3 className="text-sm font-semibold text-slate-700 mb-1">Belum Ada Ulasan Pelanggan</h3>
+          <p className="text-xs font-light text-slate-400">
+            Jadilah pelanggan pertama yang membagikan pengalaman belanja Anda bersama Jastip byDSI.
+          </p>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
           {testimonials.map((t) => (
@@ -232,11 +240,17 @@ export default function TestimonialsSection() {
 
               {/* Author Info */}
               <div className="flex items-center gap-3.5 border-t border-slate-100 pt-4 mt-2">
-                <img
-                  src={t.image}
-                  alt={t.customer_name}
-                  className="w-10 h-10 rounded-full object-cover border border-pink-100/30 shadow-xs"
-                />
+                {t.image ? (
+                  <img
+                    src={t.image}
+                    alt={t.customer_name}
+                    className="w-10 h-10 rounded-full object-cover border border-pink-100/30 shadow-xs"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-pink-50 border border-pink-100 flex items-center justify-center text-pink-500 font-semibold text-sm shrink-0">
+                    {(t.customer_name || 'P').charAt(0).toUpperCase()}
+                  </div>
+                )}
                 <div>
                   <h4 className="text-sm font-semibold text-slate-800 tracking-wide">{t.customer_name}</h4>
                   <span className="text-[10px] text-pink-400 uppercase tracking-widest font-bold">Pembeli Terverifikasi</span>

@@ -213,17 +213,7 @@ export const inMemoryTrackingHistory: any[] = [
   { id: 'track-04', order_id: 'order-initial-01', status: 'In Transit', updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString() }
 ];
 
-export const inMemoryTestimonials: any[] = [
-  {
-    id: 'testi-001',
-    customer_name: 'Clarissa Putri',
-    rating: 5,
-    comment: 'Sangat puas dengan Jastip BYDSI! Barangnya dijamin 100% original, pengemasan tebal berlipat, dan seller ramah responsif memberi informasi transit.',
-    product_purchased: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-    review: 'Sangat puas dengan Jastip BYDSI! Barangnya dijamin 100% original, pengemasan tebal berlipat, dan seller ramah responsif memberi informasi transit.',
-    created_at: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
-  }
-];
+export const inMemoryTestimonials: any[] = [];
 
 let isSeedingInProgress = false;
 let isAlreadySeededChecked = false;
@@ -1305,9 +1295,7 @@ export async function getTestimonials(): Promise<any[]> {
       )) as any;
       
       if (error) throw error;
-      if (data && data.length > 0) {
-        return data;
-      }
+      return data || [];
     } catch (err: any) {
       console.error('[DSI Database - Supabase] getTestimonials error:', err.message || err);
       console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
@@ -1325,9 +1313,7 @@ export async function getTestimonials(): Promise<any[]> {
       snap.forEach((docSnap) => {
         testimonials.push({ id: docSnap.id, ...docSnap.data() });
       });
-      if (testimonials.length > 0) {
-        return testimonials;
-      }
+      return testimonials;
     } catch (err: any) {
       console.warn('[DSI Database] getTestimonials sorting failed, trying direct scan:', err.message || err);
       try {
@@ -1336,9 +1322,7 @@ export async function getTestimonials(): Promise<any[]> {
         snap.forEach((docSnap) => {
           testimonials.push({ id: docSnap.id, ...docSnap.data() });
         });
-        if (testimonials.length > 0) {
-          return testimonials.sort((a, b) => (a.customer_name || '').localeCompare(b.customer_name || ''));
-        }
+        return testimonials.sort((a, b) => (a.customer_name || '').localeCompare(b.customer_name || ''));
       } catch (innerErr: any) {
         console.error('[DSI Database] getTestimonials fatal error:', innerErr.message || innerErr);
         console.warn('[DSI Database] Deactivating faulty Firebase database client and enabling circuit breaker.');
@@ -1584,38 +1568,6 @@ export async function autoSeedSupabase(force = false) {
           if (trackErr) throw trackErr;
         }
 
-        // D. Seed testimonials if empty
-        const { data: testSnap } = await supabase.from('testimonials').select('id').limit(1);
-        const isFreshTestimonials = (!testSnap || testSnap.length === 0) || force;
-        if (isFreshTestimonials) {
-          console.log('[DSI Database] Melakukan seed data testimonial awal di Supabase...');
-          const seedTestimonials = [
-            {
-              id: 'testi-001',
-              customer_name: 'Anindya Kirana',
-              review: 'My pink Stanley arrived in perfect condition! The packaging was so beautiful, like unboxing a luxury designer piece. Truly reliable personal shopping service. Custom notes were handwritten too!',
-              rating: 5,
-              image: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150'
-            },
-            {
-              id: 'testi-002',
-              customer_name: 'Sherly Septiani',
-              review: 'Very fast and responsive! Best Jastip service I have ever tried. Always get the rarest limited edition Stanley colors that other shoppers cannot secure. 10/10 recommended for active tumbler lovers!',
-              rating: 5,
-              image: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=150'
-            },
-            {
-              id: 'testi-003',
-              customer_name: 'Nadia Salsabila',
-              review: 'The Sakura Blossom Gift Set was the absolute perfect bridal shower gift for my best friend. The satin-lined box was stunningly luxurious. Jastip byDSI provides exceptional high-society aesthetic!',
-              rating: 5,
-              image: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=150'
-            }
-          ];
-          const { error: testErr } = await supabase.from('testimonials').insert(seedTestimonials);
-          if (testErr) throw testErr;
-        }
-        
         console.log('[DSI Database] Proses seeding Supabase selesai dengan aman! 🎆');
       }
     } catch (err: any) {
@@ -1754,40 +1706,6 @@ export async function autoSeedSupabase(force = false) {
         }
       }
 
-      // D. Seed testimonials if empty
-      const testimonialRef = collection(db, 'testimonials');
-      const testimonialSnap = await getDocs(query(testimonialRef, limit(1)));
-      const isFreshTestimonials = testimonialSnap.empty || force;
-
-      if (isFreshTestimonials) {
-        console.log('[DSI Database] Melakukan seed data ulasan pelanggan awal di Firebase Firestore...');
-        const targetTestimonials = [
-          {
-            id: 'testi-001',
-            customer_name: 'Clarissa Putri',
-            comment: 'Sangat puas dengan Jastip BYDSI! Barangnya dijamin 100% original, pengemasan tebal berlipat, dan seller ramah responsif memberi informasi transit.',
-            review: 'Sangat puas dengan Jastip BYDSI! Barangnya dijamin 100% original, pengemasan tebal berlipat, dan seller ramah responsif memberi informasi transit.',
-            product_purchased: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-            rating: 5,
-            image: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=150',
-            created_at: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
-          },
-          {
-            id: 'testi-002',
-            customer_name: 'Anindya Kirana',
-            comment: 'My pink Stanley arrived in perfect condition! The packaging was so beautiful, like unboxing a luxury designer piece. Truly reliable personal shopping service. Custom notes were handwritten too!',
-            review: 'My pink Stanley arrived in perfect condition! The packaging was so beautiful, like unboxing a luxury designer piece. Truly reliable personal shopping service. Custom notes were handwritten too!',
-            product_purchased: 'Stanley Quencher H2.0 (40oz) - Limited Edition Floral Watercolor',
-            rating: 5,
-            image: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150',
-            created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
-          }
-        ];
-        for (const t of targetTestimonials) {
-          await setDoc(doc(db, 'testimonials', t.id), t);
-        }
-      }
-      
       console.log('[DSI Database] Proses pengecekan & seeding Firebase selesai dengan aman! Cloud NoSQL database siap pakai penuh.');
     } catch (err: any) {
       console.error('[DSI Database] Seeding database Firebase Firestore gagal:', err.message || err);
