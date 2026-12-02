@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   order_code TEXT NOT NULL UNIQUE,
   customer_name TEXT NOT NULL,
   whatsapp TEXT NOT NULL,
+  customer_email TEXT,
   product TEXT NOT NULL,
   quantity INTEGER NOT NULL,
   notes TEXT,
@@ -62,8 +63,13 @@ CREATE TABLE IF NOT EXISTS public.orders (
   payment_receipt TEXT,
   resi_number TEXT,
   admin_notes TEXT,
+  notifications_log JSONB DEFAULT '[]'::jsonb,
   is_deleted BOOLEAN DEFAULT FALSE
 );
+
+-- Ensure optional notification columns exist on pre-existing deployments
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_email TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS notifications_log JSONB DEFAULT '[]'::jsonb;
 
 -- 4. Create 'tracking_history' table
 CREATE TABLE IF NOT EXISTS public.tracking_history (
@@ -147,7 +153,7 @@ VALUES
   ('prod-003', 'Sakura Blossom Curated Gift Set Box', 'Gift Set', 'A beautifully-curated luxury boutique gift box. Includes a pastel pink tumbler, custom satin sleeping mask, vanilla orchid lavender aromatherapy candle, and a gold-stamped greeting card.', 1950000, 6, '/sakura_gift_box.png'),
   ('prod-004', 'Handcrafted Blush Pink Leather Crossbody Strap', 'Tumbler Accessories', 'Carry your luxury tumbler in ultimate hands-free style. Lovingly hand-cut from premium full-grain Italian leather in a soft rose blush color, featuring beautiful, heavy brass clips.', 380000, 20, '/pink_leather_strap.png'),
   ('prod-005', 'Stanley IceFlow Flip Straw Tumbler (30oz) - Soft Rose', 'Stanley', 'Designed for on-the-go luxury life. This beautiful soft rose tumbler features leakproof flip straw technology and an integrated folding carrying handle.', 1050000, 8, '/soft_rose_tumbler.png'),
-  ('prod-006', 'Rose Gold Metallic Stanley Accessory Charm Set', 'Tumbler Accessories', 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom blossom.', 180005, 15, '/rose_gold_charms.png')
+  ('prod-006', 'Rose Gold Metallic Stanley Accessory Charm Set', 'Tumbler Accessories', 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom blossom.', 180000, 15, '/rose_gold_charms.png')
 ON CONFLICT (id) DO NOTHING;
 
 -- 3. Seed Authentic Luxury Testimonials

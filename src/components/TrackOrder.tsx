@@ -102,6 +102,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const [receiptFile, setReceiptFile] = useState<string | null>(null);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [uploadedSuccess, setUploadedSuccess] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copiedResi, setCopiedResi] = useState(false);
   const [copiedTrackCode, setCopiedTrackCode] = useState(false);
@@ -120,6 +121,9 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const handleCopyInvoiceText = () => {
     if (!orderData) return;
     const itemsText = `${orderData.order.product} (x${orderData.order.quantity}) - Rp ${orderData.order.total_price.toLocaleString('id-ID')}`;
+    const paymentStatusLabel = orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT
+      ? 'MENUNGGU PEMBAYARAN'
+      : 'LUNAS (Terverifikasi)';
     const txt = `📋 STRUK BELANJA JASTIP byDSI\n` +
                 `===============================\n` +
                 `Kode Pesanan: ${orderData.order.order_code}\n` +
@@ -127,7 +131,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                 `Tanggal: ${new Date(orderData.order.created_at).toLocaleString('id-ID')}\n` +
                 `Produk: ${itemsText}\n` +
                 `Total Tagihan: Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n` +
-                `Status Pembayaran: LUNAS (Terverifikasi)\n` +
+                `Status Pembayaran: ${paymentStatusLabel}\n` +
                 `===============================`;
     navigator.clipboard.writeText(txt);
     setCopiedInvoice(true);
@@ -232,10 +236,11 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setReceiptError(null);
     
     // Check original size warning (will be compressed anyway)
     if (file.size > 10 * 1024 * 1024) {
-      alert("Ukuran berkas Anda terlalu besar untuk diproses. Silakan pilih file di bawah 10MB.");
+      setReceiptError("Ukuran berkas Anda terlalu besar untuk diproses. Silakan pilih file di bawah 10MB.");
       return;
     }
 
@@ -260,16 +265,17 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
+    setReceiptError(null);
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
 
     if (!file.type.match('image.*')) {
-      alert("Anda hanya diperbolehkan mengunggah file gambar (bukti transfer screenshot).");
+      setReceiptError("Anda hanya diperbolehkan mengunggah file gambar (bukti transfer screenshot).");
       return;
     }
 
     if (file.size > 10 * 1024 * 1024) {
-      alert("Ukuran berkas Anda terlalu besar untuk diproses. Silakan pilih file di bawah 10MB.");
+      setReceiptError("Ukuran berkas Anda terlalu besar untuk diproses. Silakan pilih file di bawah 10MB.");
       return;
     }
 
@@ -285,6 +291,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const handleReceiptUpload = async () => {
     if (!receiptFile || !orderData) return;
     setUploadingReceipt(true);
+    setReceiptError(null);
     try {
       const res = await fetch(`/api/orders/${orderData.order.id}/receipt`, {
         method: 'POST',
@@ -302,7 +309,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
       // Re-trigger search to update state with receipt link
       await handleSearch();
     } catch (err: any) {
-      alert(err.message || 'Gagal mengirim file bukti transfer.');
+      setReceiptError(err.message || 'Gagal mengirim file bukti transfer.');
     } finally {
       setUploadingReceipt(false);
     }
@@ -412,7 +419,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
       {/* Input Form */}
       <form onSubmit={handleSearch} className="mb-10 max-w-md mx-auto">
-        <div className="relative flex rounded-full shadow-sm bg-white overflow-hidden border border-pink-100 p-1 focus-within:border-pink-300 focus-within:ring-2 focus-within:ring-pink-150 transition-all duration-300">
+        <div className="relative flex rounded-full shadow-sm bg-white overflow-hidden border border-pink-100 p-1 focus-within:border-pink-300 focus-within:ring-2 focus-within:ring-pink-200 transition-all duration-300">
           <input
             id="order-search-input"
             type="text"
@@ -585,7 +592,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                             id="copy-track-code-btn"
                             type="button"
                             onClick={() => handleCopyTrackCode(orderData.order.order_code)}
-                            className={`p-1 text-slate-450 hover:text-pink-500 hover:bg-pink-50 rounded-lg transition-all cursor-pointer`}
+                            className={`p-1 text-slate-400 hover:text-pink-500 hover:bg-pink-50 rounded-lg transition-all cursor-pointer`}
                             title="Salin Kode Lacak"
                           >
                             {copiedTrackCode ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
@@ -599,24 +606,24 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                     <div className="space-y-4 border-t border-slate-50 pt-4 text-slate-700">
                       <div>
-                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Nama Klien</span>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Nama Klien</span>
                         <p className="text-sm font-medium">{orderData.order.customer_name}</p>
                       </div>
 
                       <div>
-                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-405 block mb-1 font-mono">Nomor WhatsApp</span>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Nomor WhatsApp</span>
                         <p className="text-sm font-light text-xs text-slate-500">+{orderData.order.whatsapp}</p>
                       </div>
 
                       <div>
-                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Koleksi Pilihan</span>
+                        <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Koleksi Pilihan</span>
                         <p className="text-sm font-medium text-slate-800">{orderData.order.product}</p>
                         <p className="text-xs font-light text-slate-400 mt-0.5">Jumlah: {orderData.order.quantity} buah</p>
                       </div>
 
                       {orderData.order.notes && (
                         <div>
-                          <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1 font-mono">Catatan Khas Kurasi</span>
+                          <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Catatan Khas Kurasi</span>
                           <p className="text-xs font-light italic bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-slate-500">
                             "{orderData.order.notes}"
                           </p>
@@ -631,7 +638,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                       <p className="text-2xl font-semibold text-rose-500 tracking-wide font-mono">
                         Rp {orderData.order.total_price.toLocaleString('id-ID')}
                       </p>
-                      <p className="text-[10px] font-light text-slate-404 mt-1">
+                      <p className="text-[10px] font-light text-slate-400 mt-1">
                         Dipesan tanggal: {formatIndonesianDate(orderData.order.created_at)}
                       </p>
                     </div>
@@ -640,7 +647,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                       id="view-struk-belanja-btn"
                       type="button"
                       onClick={() => setShowInvoiceModal(true)}
-                      className="w-full flex items-center justify-center gap-1.5 py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs active:scale-98"
+                      className="w-full flex items-center justify-center gap-1.5 py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/60 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs active:scale-98"
                     >
                       <Receipt className="w-3.5 h-3.5 text-pink-500" /> Lihat Struk / Invoice
                     </button>
@@ -711,15 +718,15 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                       {orderData.order.resi_number && (
                         <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
-                            <span className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-0.5 font-mono">Nomor Resi Domestik</span>
+                            <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5 font-mono">Nomor Resi Domestik</span>
                             <p className="text-xs font-light text-slate-500">Nomor pelacakan resmi untuk pengiriman kurir lokal Anda:</p>
-                            <p className="font-mono text-sm font-semibold text-slate-850 tracking-wider mt-1">{orderData.order.resi_number}</p>
+                            <p className="font-mono text-sm font-semibold text-slate-800 tracking-wider mt-1">{orderData.order.resi_number}</p>
                           </div>
                           <button
                             id="copy-resi-btn"
                             type="button"
                             onClick={() => handleCopyResi(orderData.order.resi_number)}
-                            className={`flex items-center justify-center gap-1.5 px-4 py-2 cursor-pointer border rounded-full text-xs font-semibold uppercase tracking-wider transition-all shadow-3xs ${copiedResi ? 'bg-emerald-50 border-emerald-200 text-emerald-600' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                            className={`flex items-center justify-center gap-1.5 px-4 py-2 cursor-pointer border rounded-full text-xs font-semibold uppercase tracking-wider transition-all shadow-2xs ${copiedResi ? 'bg-emerald-50 border-emerald-200 text-emerald-600' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
                           >
                             {copiedResi ? (
                               <><Check className="w-3.5 h-3.5" /> Berhasil Disalin</>
@@ -755,7 +762,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                     {/* Bank Coordinates */}
-                    <div className="font-mono bg-slate-50 border border-slate-100 rounded-xl p-4 text-slate-707 text-xs space-y-1.5">
+                    <div className="font-mono bg-slate-50 border border-slate-100 rounded-xl p-4 text-slate-700 text-xs space-y-1.5">
                       <p className="text-[10px] font-bold text-slate-400 tracking-wider font-sans">DETAIL REKENING BCA</p>
                       <p><strong>Nama Bank:</strong> Bank Central Asia (BCA)</p>
                       <p><strong>Nomor Rekening:</strong> 3221064061</p>
@@ -807,14 +814,14 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                               )}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95"
                             >
                               <MessageSquare className="w-3.5 h-3.5" /> Kirim Bukti ke WA
                             </a>
                             <button
                               type="button"
                               onClick={() => setShowInvoiceModal(true)}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-pink-100 hover:bg-pink-200 text-pink-700 rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs active:scale-95 border border-pink-200"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-pink-100 hover:bg-pink-200 text-pink-700 rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95 border border-pink-200"
                             >
                               <Printer className="w-3.5 h-3.5 text-pink-500" /> Cetak Struk
                             </button>
@@ -823,6 +830,12 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                       ) : (
                         <div className="space-y-3">
                           <p className="text-[11px] font-semibold text-slate-700">Lampirkan Bukti Transfer Anda:</p>
+
+                          {receiptError && (
+                            <div className="bg-red-50 text-red-600 border border-red-100 rounded-xl p-2.5 text-[11px]">
+                              {receiptError}
+                            </div>
+                          )}
                           
                           <div 
                             onDragOver={handleDragOver}
@@ -847,7 +860,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                                 <div className="space-y-1.5">
                                   <UploadCloud className="w-6 h-6 text-slate-400 mx-auto" />
                                   <p className="text-[10px] font-medium text-slate-600">Seret file atau klik untuk unggah</p>
-                                  <p className="text-[9px] text-slate-450 font-light">PNG, JPG, JPEG (Max 5MB)</p>
+                                  <p className="text-[9px] text-slate-400 font-light">PNG, JPG, JPEG (Max 5MB)</p>
                                 </div>
                               )}
                             </label>
@@ -858,7 +871,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                               <button
                                 id="cancel-receipt-btn"
                                 type="button"
-                                onClick={() => setReceiptFile(null)}
+                                onClick={() => { setReceiptFile(null); setReceiptError(null); }}
                                 className="w-1/3 border border-slate-200 text-slate-500 hover:text-slate-700 py-2 rounded-lg text-[10px] font-semibold uppercase tracking-wider transition-all cursor-pointer"
                               >
                                 Batal
@@ -887,7 +900,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                                 )}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-3xs hover:shadow-2xs active:scale-95"
+                                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95"
                               >
                                 <MessageSquare className="w-3.5 h-3.5" /> Konfirmasi via WhatsApp
                               </a>
@@ -923,7 +936,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                     const printUrl = `/api/orders/print/${orderData.order.order_code}`;
                     window.open(printUrl, '_blank');
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs hover:shadow-2xs"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs"
                 >
                   <Printer className="w-3.5 h-3.5" /> Cetak / PDF
                 </button>
@@ -940,17 +953,17 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
 
             {/* Receipt Thermal/Paper Visual Representation */}
-            <div className="print-receipt-container bg-slate-50 border border-slate-200/60 rounded-2xl p-5 font-mono text-xs text-slate-700 shadow-3xs relative overflow-hidden print:bg-white print:border-none">
+            <div className="print-receipt-container bg-slate-50 border border-slate-200/60 rounded-2xl p-5 font-mono text-xs text-slate-700 shadow-2xs relative overflow-hidden print:bg-white print:border-none">
               {/* Decorative Jagged Receipt Top */}
               <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-radial from-slate-200 to-transparent bg-[length:10px_6px] bg-repeat-x print:hidden"></div>
               
               <div className="space-y-4 pt-1">
                 {/* Brand Logo & Location */}
                 <div className="text-center space-y-1">
-                  <h4 className="text-sm font-extrabold text-slate-850 tracking-wider">★ JASTIP byDSI ★</h4>
+                  <h4 className="text-sm font-extrabold text-slate-800 tracking-wider">★ JASTIP byDSI ★</h4>
                   <p className="text-[10px] text-slate-400 font-light leading-none">PREMIUM SOURCING CONCIERGE</p>
                   <p className="text-[9px] text-slate-400 uppercase">Munich Hub (DE) • Jakarta Sorting (ID)</p>
-                  <p className="text-[9px] text-slate-405 italic">WhatsApp: +62 856-4905-9650 (byDSI Support)</p>
+                  <p className="text-[9px] text-slate-400 italic">WhatsApp: +62 856-4905-9650 (byDSI Support)</p>
                 </div>
 
                 <div className="w-full border-t border-dashed border-slate-300 my-2"></div>
@@ -1027,7 +1040,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                   <div className="w-full border-t border-slate-200 my-2"></div>
 
-                  <div className="flex justify-between text-xs font-bold text-slate-850">
+                  <div className="flex justify-between text-xs font-bold text-slate-800">
                     <span>TOTAL BAYAR :</span>
                     <span className="text-rose-600">Rp {orderData.order.total_price.toLocaleString('id-ID')}</span>
                   </div>
@@ -1037,7 +1050,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                 {/* PAYMENT STATUS MARK */}
                 <div className="text-center py-2 border border-slate-300/50 rounded-xl bg-white/60 space-y-1">
-                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS STATUS TRANSAKSI</p>
+                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS TRANSAKSI</p>
                   {orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
                     <span className="text-xs font-extrabold text-amber-500 uppercase font-mono tracking-widest animate-pulse">
                       ● MENUNGGU TRANSFER
@@ -1062,7 +1075,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                 {/* Footer Signature Note */}
                 <div className="text-center pt-2 space-y-1">
-                  <p className="text-[8px] text-slate-404 leading-normal italic">
+                  <p className="text-[8px] text-slate-400 leading-normal italic">
                     "Semua barang yang disediakan adalah asli (100% genuine) hasil kurasi butik resmi di Munich, Jerman / USA. Dilengkapi jaminan pabean PMK."
                   </p>
                   <p className="text-[9px] font-bold text-slate-500 font-mono mt-1">

@@ -19,6 +19,7 @@ export default function TestimonialsSection() {
   const [formOpen, setFormOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const fetchTestimonials = async () => {
     try {
@@ -40,7 +41,15 @@ export default function TestimonialsSection() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !review.trim()) return;
+    setSubmitError(null);
+    if (name.trim().length < 2) {
+      setSubmitError('Nama lengkap minimal 2 karakter.');
+      return;
+    }
+    if (review.trim().length < 5) {
+      setSubmitError('Ulasan minimal 5 karakter.');
+      return;
+    }
 
     setSubmitting(true);
     setSuccess(false);
@@ -63,16 +72,19 @@ export default function TestimonialsSection() {
         }),
       });
 
-      if (res.ok) {
-        setSuccess(true);
-        setName('');
-        setReview('');
-        setRating(5);
-        setFormOpen(false);
-        fetchTestimonials();
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Gagal mengirimkan ulasan. Silakan coba lagi.');
       }
-    } catch (err) {
-      console.error('Error submitting review:', err);
+
+      setSuccess(true);
+      setName('');
+      setReview('');
+      setRating(5);
+      setFormOpen(false);
+      fetchTestimonials();
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Terjadi kesalahan saat mengirim ulasan.');
     } finally {
       setSubmitting(false);
     }
@@ -107,9 +119,15 @@ export default function TestimonialsSection() {
           <div className="w-full max-w-lg bg-pink-50/20 border border-pink-100 p-6 md:p-8 rounded-3xl animate-fade-in text-slate-700">
             <h4 className="text-sm font-semibold text-slate-800 tracking-wide mb-4">Bagaimana pengalaman belanja Anda bersama Jastip byDSI?</h4>
             
+            {submitError && (
+              <div className="bg-red-50 text-red-600 border border-red-100 text-xs p-3 rounded-xl mb-4">
+                {submitError}
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Nama Lengkap Anda</label>
+                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Nama Lengkap Anda</label>
                 <input
                   id="write-review-name"
                   type="text"
@@ -122,7 +140,7 @@ export default function TestimonialsSection() {
               </div>
 
               <div>
-                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Rating Bintang</label>
+                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Rating Bintang</label>
                 <div className="flex gap-1.5 py-1">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
@@ -139,7 +157,7 @@ export default function TestimonialsSection() {
               </div>
 
               <div>
-                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Ulasan Jujur Anda</label>
+                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Ulasan Jujur Anda</label>
                 <textarea
                   id="write-review-text"
                   required

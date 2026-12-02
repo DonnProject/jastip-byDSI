@@ -47,13 +47,18 @@ import {
   getDbDiagnostics,
   autoSeedSupabase,
   getSalesStats
-} from './server/db.js';
-import { triggerOrderNotifications } from './server/notifications.js';
+} from './server-lib/db.js';
+import { triggerOrderNotifications } from './server-lib/notifications.js';
 
-// Fail-fast validation of JWT_SECRET at the very beginning of application startup
-if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
-  throw new Error("JWT_SECRET environment variable is required but not set.");
+// Fail-fast validation of JWT_SECRET in production/Vercel; generate ephemeral random secret in dev if unset
+const resolvedJwtSecret = (process.env.JWT_SECRET || '').trim();
+if (!resolvedJwtSecret) {
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    throw new Error("JWT_SECRET environment variable is required but not set.");
+  }
+  console.warn('[DSI Server] JWT_SECRET not set; using an ephemeral random secret for development.');
 }
+const JWT_SECRET = resolvedJwtSecret || crypto.randomBytes(32).toString('hex');
 
 const app = express();
 
@@ -90,17 +95,26 @@ const allowedOrigins = [
   'http://localhost:3000',
   'https://ais-dev-r3h5aykua2zrvjftey2k64-88719598886.asia-southeast1.run.app',
   'https://ais-pre-r3h5aykua2zrvjftey2k64-88719598886.asia-southeast1.run.app',
+  ...(process.env.APP_URL ? [process.env.APP_URL.trim().replace(/\/$/, '')] : []),
+  ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL.trim()}`] : []),
+  ...(process.env.VERCEL_BRANCH_URL ? [`https://${process.env.VERCEL_BRANCH_URL.trim()}`] : []),
+  ...(process.env.VERCEL_PROJECT_PRODUCTION_URL ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`] : []),
 ];
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.run.app')) {
-      callback(null, true);
-    } else {
-      callback(new Error('Access blocked by CORS policy.'));
-    }
-  },
-  credentials: true,
+app.use(cors((req, callback) => {
+  const origin = req.header('Origin');
+  const host = req.header('x-forwarded-host') || req.header('host');
+  const isSameHost = Boolean(origin && host && (origin === `https://${host}` || origin === `http://${host}`));
+  const isAllowed = !origin ||
+    isSameHost ||
+    allowedOrigins.includes(origin) ||
+    origin.endsWith('.run.app') ||
+    origin.endsWith('.vercel.app');
+
+  callback(null, {
+    origin: isAllowed,
+    credentials: true,
+  });
 }));
 
 app.use(cookieParser());
@@ -121,6 +135,36 @@ const sanitizeWhatsApp = (val: string) => {
   return cleaned;
 };
 
+const escapeHtml = (value: unknown): string => {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+};
+
+const isSafeImageValue = (val: string): boolean => {
+  const trimmed = val.trim();
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return true;
+  try {
+    const parsedUrl = new URL(trimmed);
+    return parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
+const isSafeHttpUrl = (val: string): boolean => {
+  try {
+    const parsedUrl = new URL(val.trim());
+    return parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
 const OrderSchema = z.object({
   customer_name: z.string().trim().min(2, 'Nama pelanggan minimal 2 karakter').max(100),
   whatsapp: z.string().trim()
@@ -128,7 +172,7 @@ const OrderSchema = z.object({
     .refine(val => /^[1-9]\d{9,16}$/.test(val), 'Nomor WhatsApp tidak valid. Format benar diawali 62 atau 08 (misal: 628123456789)'),
   customer_email: z.string().trim().email('Format email tidak valid').optional().or(z.literal('')),
   product_id: z.string().trim().min(1, 'Produk wajib dipilih'),
-  quantity: z.number().int().positive('Jumlah pesanan harus angka positif'),
+  quantity: z.number().int().positive('Jumlah pesanan harus angka positif').max(50, 'Maksimal 50 unit per pesanan'),
   notes: z.string().trim().max(1000).optional().default(''),
 });
 
@@ -136,7 +180,7 @@ const TestimonialSchema = z.object({
   customer_name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100),
   review: z.string().trim().min(5, 'Ulasan minimal 5 karakter').max(1000),
   rating: z.number().int().min(1).max(5, 'Rating harus bernilai antara 1 sampai 5'),
-  image: z.string().trim().url().optional().or(z.literal('')),
+  image: z.string().trim().refine(isSafeHttpUrl, 'URL gambar ulasan tidak valid').optional().or(z.literal('')),
 });
 
 const ProductSchema = z.object({
@@ -145,7 +189,21 @@ const ProductSchema = z.object({
   description: z.string().trim().max(2000).optional().default(''),
   price: z.number().int().positive('Harga produk harus angka positif'),
   stock: z.number().int().nonnegative('Stok produk tidak boleh bernilai negatif'),
-  image: z.string().trim().min(1, 'Gambar produk wajib diunggah'),
+  image: z.string().trim().min(1, 'Gambar produk wajib diunggah').refine(isSafeImageValue, 'Format atau URL gambar produk tidak valid'),
+});
+
+const OrderStatusSchema = z.object({
+  status: z.enum([
+    'Waiting for Payment',
+    'Paid',
+    'Ordered',
+    'In Transit',
+    'Arrived in Indonesia',
+    'Shipped',
+    'Completed'
+  ], { message: 'Status pesanan tidak valid' }),
+  resi_number: z.string().trim().max(100).optional(),
+  admin_notes: z.string().trim().max(1000).optional(),
 });
 
 const ReceiptSchema = z.object({
@@ -160,7 +218,7 @@ app.get('/api/db-status', (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/db-diagnostics', async (req: Request, res: Response) => {
+app.get('/api/db-diagnostics', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const diag = await getDbDiagnostics();
     return res.json(diag);
@@ -180,7 +238,6 @@ app.post('/api/db-seed', authenticateAdmin, async (req: Request, res: Response) 
   }
 });
 
-const JWT_SECRET = process.env.JWT_SECRET!;
 
 // Middleware to audit admin credentials using JWT inside secure httpOnly cookie
 function authenticateAdmin(req: Request, res: Response, next: NextFunction) {
@@ -205,7 +262,8 @@ const loginRateLimiter = rateLimit({
   max: 5,
   message: { error: 'Terlalu banyak percobaan masuk dari alamat IP ini. Silakan coba lagi dalam 15 menit.' },
   standardHeaders: true,
-  legacyHeaders: false
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false }
 });
 
 /* ==========================================================================
@@ -518,7 +576,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
             <div class="bg-white p-8 rounded-3xl shadow-xl max-w-sm text-center border border-slate-100">
               <span class="text-4xl">⚠️</span>
               <h1 class="text-lg font-extrabold text-slate-800 mt-4">Struk Tidak Ditemukan</h1>
-              <p class="text-sm text-slate-500 mt-2">Kode pesanan <strong>${code}</strong> tidak terdaftar dalam sistem basis data kami.</p>
+              <p class="text-sm text-slate-500 mt-2">Kode pesanan <strong>${escapeHtml(code)}</strong> tidak terdaftar dalam sistem basis data kami.</p>
               <button onclick="window.close()" class="mt-6 px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer">Tutup Halaman</button>
             </div>
           </body>
@@ -533,7 +591,14 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
       hour: '2-digit', minute: '2-digit'
     });
 
-    const itemPrice = order.total_price / order.quantity;
+    const safeQty = Math.max(1, Number(order.quantity) || 1);
+    const totalPriceNum = Number(order.total_price) || 0;
+    const itemPrice = totalPriceNum / safeQty;
+    const isUnpaid = order.status === 'Waiting for Payment';
+    const safeOrderCode = escapeHtml(order.order_code);
+    const safeCustomerName = escapeHtml(order.customer_name);
+    const safeWhatsapp = escapeHtml(order.whatsapp);
+    const safeProduct = escapeHtml(order.product);
 
     // Send high-fidelity boutique styled printable page
     return res.send(`
@@ -542,7 +607,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Struk Belanja Jastip byDSI - ${order.order_code}</title>
+        <title>Struk Belanja Jastip byDSI - ${safeOrderCode}</title>
         <script src="https://cdn.tailwindcss.com"></script>
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
         <style>
@@ -592,7 +657,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
 
           <!-- Header -->
           <div class="text-center pt-2">
-            <span class="inline-block px-3 py-1 bg-rose-50 text-rose-650 font-extrabold uppercase tracking-widest rounded-full text-[8.5px] mb-2 font-mono-custom">
+            <span class="inline-block px-3 py-1 bg-rose-50 text-rose-600 font-extrabold uppercase tracking-widest rounded-full text-[8.5px] mb-2 font-mono-custom">
               AUTHENTIC SOURCE HUB
             </span>
             <h1 class="text-xl font-black text-rose-600 tracking-tight">byDSI Sourcing Hub</h1>
@@ -607,15 +672,15 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
           <div class="space-y-1.5 font-mono-custom text-[11px] text-slate-600 leading-normal">
             <div class="flex justify-between">
               <span class="font-bold">KODE STRUK:</span>
-              <span class="font-bold text-rose-605">${order.order_code}</span>
+              <span class="font-bold text-rose-600">${safeOrderCode}</span>
             </div>
             <div class="flex justify-between">
               <span>TANGGAL:</span>
-              <span>${formattedDate}</span>
+              <span>${escapeHtml(formattedDate)}</span>
             </div>
             <div class="flex justify-between">
               <span>WAKTU:</span>
-              <span>${formattedTime} WIB</span>
+              <span>${escapeHtml(formattedTime)} WIB</span>
             </div>
             <div class="flex justify-between">
               <span>KASIR/SENDER:</span>
@@ -630,8 +695,8 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
           <div class="space-y-1 text-slate-700">
             <p class="text-[9px] font-extrabold tracking-wider font-mono-custom text-slate-400 uppercase">Detil Klien:</p>
             <div class="text-xs space-y-0.5">
-              <p class="font-bold uppercase">${order.customer_name}</p>
-              <p class="text-slate-500 font-mono-custom text-[11px]">+${order.whatsapp}</p>
+              <p class="font-bold uppercase">${safeCustomerName}</p>
+              <p class="text-slate-500 font-mono-custom text-[11px]">+${safeWhatsapp}</p>
             </div>
           </div>
 
@@ -645,36 +710,36 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
             <div class="space-y-2">
               <div class="text-xs">
                 <div class="flex justify-between font-semibold text-slate-800">
-                  <span class="max-w-[70%]">${order.product}</span>
-                  <span class="font-mono-custom text-right ml-2 shrink-0">Rp ${order.total_price.toLocaleString('id-ID')}</span>
+                  <span class="max-w-[70%]">${safeProduct}</span>
+                  <span class="font-mono-custom text-right ml-2 shrink-0">Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
                 </div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono-custom">
-                  Spesifikasi: Jastip Premium • Qty: ${order.quantity} x Rp ${itemPrice.toLocaleString('id-ID')}
+                  Spesifikasi: Jastip Premium • Qty: ${safeQty} x Rp ${itemPrice.toLocaleString('id-ID')}
                 </div>
               </div>
             </div>
           </div>
 
           <!-- Decorative Line -->
-          <div class="border-t border-slate-150 my-4"></div>
+          <div class="border-t border-slate-200 my-4"></div>
 
           <!-- Summary list -->
           <div class="space-y-1.5 font-mono-custom text-[11px] text-slate-600">
             <div class="flex justify-between">
               <span>SUBTOTAL:</span>
-              <span>Rp ${order.total_price.toLocaleString('id-ID')}</span>
+              <span>Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
             </div>
             <div class="flex justify-between">
               <span>SENDER CHARGE / TAX:</span>
               <span>Rp 0</span>
             </div>
-            <div class="flex justify-between text-xs font-bold text-slate-850 pt-1.5 border-t border-slate-100">
+            <div class="flex justify-between text-xs font-bold text-slate-800 pt-1.5 border-t border-slate-100">
               <span>TOTAL INVOICE:</span>
-              <span>Rp ${order.total_price.toLocaleString('id-ID')}</span>
+              <span>Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
             </div>
-            <div class="flex justify-between text-xs font-black text-rose-600 pt-1 border-t border-double border-slate-350">
-              <span>TOTAL DIBAYAR:</span>
-              <span>Rp ${order.total_price.toLocaleString('id-ID')}</span>
+            <div class="flex justify-between text-xs font-black text-rose-600 pt-1 border-t border-double border-slate-300">
+              <span>${isUnpaid ? 'TOTAL TAGIHAN:' : 'TOTAL DIBAYAR:'}</span>
+              <span>Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
             </div>
           </div>
 
@@ -682,6 +747,16 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
           <div class="border-t border-dashed border-slate-200 my-4"></div>
 
           <!-- Payment Verification Shield -->
+          ${isUnpaid ? `
+          <div class="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-center space-y-1">
+            <div class="text-amber-600 font-extrabold tracking-widest text-[9.5px] font-mono-custom uppercase flex items-center justify-center gap-1">
+              ⏳ PAYMENT STATUS: MENUNGGU PEMBAYARAN
+            </div>
+            <p class="text-[9.5px] leading-relaxed text-amber-800 font-light font-sans">
+              Silakan selesaikan pembayaran ke Bank BCA 3221064061 a/n Dony Dwi Ristanto dan unggah bukti transfer pada halaman lacak pesanan.
+            </p>
+          </div>
+          ` : `
           <div class="rounded-2xl border border-emerald-100 bg-emerald-50/50 p-3 text-center space-y-1">
             <div class="text-emerald-700 font-extrabold tracking-widest text-[9.5px] font-mono-custom uppercase flex items-center justify-center gap-1">
               🌟 PAYMENT STATUS: LUNAS 🌟
@@ -690,6 +765,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
               Transaksi Anda aman. Bukti transfer telah tervalidasi dan diarsipkan secara permanen oleh tim verified DSI.
             </p>
           </div>
+          `}
 
           <!-- Footer Thank You block -->
           <div class="text-center pt-2 space-y-2">
@@ -698,10 +774,10 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
             </p>
             
             <!-- Quick fake barcode using simple repeated pipes style for premium receipt styling -->
-            <div class="pt-2 font-mono-custom text-[11px] text-slate-350 tracking-[4px] select-none text-center leading-none">
+            <div class="pt-2 font-mono-custom text-[11px] text-slate-300 tracking-[4px] select-none text-center leading-none">
               ||||| | ||||| || ||| |||| | || || | |||| |||
             </div>
-            <p class="text-[8px] text-slate-400 font-mono-custom tracking-widest uppercase">DSIPAY-AUTHPASS-${order.order_code}</p>
+            <p class="text-[8px] text-slate-400 font-mono-custom tracking-widest uppercase">DSIPAY-AUTHPASS-${safeOrderCode}</p>
           </div>
 
         </div>
@@ -723,16 +799,17 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
       </html>
     `);
   } catch (err: any) {
-    return res.status(500).send(`Error generating print path: \${err.message}`);
+    return res.status(500).send(`Error generating print path: ${escapeHtml(err?.message || 'Unknown error')}`);
   }
 });
 
 // Update order status (Admin)
 app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: Response) => {
-  const { status, resi_number, admin_notes } = req.body;
-  if (!status) {
-    return res.status(400).json({ error: 'Status is required' });
+  const parsed = OrderStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
   }
+  const { status, resi_number, admin_notes } = parsed.data;
 
   try {
     const timestamp = new Date().toISOString();
@@ -746,7 +823,7 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
     const nextResi = resi_number !== undefined ? resi_number : (existing.resi_number || '');
     const nextAdminNotes = admin_notes !== undefined ? admin_notes : (existing.admin_notes || '');
 
-    const updatedOrder = await updateOrderStatus(req.params.id, status, nextResi, nextAdminNotes);
+    await updateOrderStatus(req.params.id, status, nextResi, nextAdminNotes);
     
     // Add to tracking history only if status actually changed or history is empty
     const historyCount = await countTrackingHistory(req.params.id, status);
@@ -787,13 +864,30 @@ app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
   }
   const { payment_receipt } = parsed.data;
 
+  // Verify the target order exists and is not deleted before processing or uploading storage files
+  try {
+    const existingOrder = await getOrderById(req.params.id);
+    if (!existingOrder || existingOrder.is_deleted) {
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+    }
+  } catch (lookupErr: any) {
+    return res.status(500).json({ error: lookupErr.message || 'Gagal memeriksa pesanan' });
+  }
+
   // 1. Validate that the input is a valid base64 data URL
   const base64DataPattern = /^data:([^;]+);base64,(.+)$/;
   const match = payment_receipt.match(base64DataPattern);
 
   if (!match) {
-    // If it's already a URL (e.g., https:// link), store directly
-    if (payment_receipt.startsWith('http://') || payment_receipt.startsWith('https://')) {
+    // If it's already an HTTPS URL, store directly
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(payment_receipt);
+    } catch {
+      parsedUrl = null;
+    }
+
+    if (parsedUrl && parsedUrl.protocol === 'https:') {
       try {
         const updatedOrder = await updateOrderPaymentReceipt(req.params.id, payment_receipt);
         if (!updatedOrder) {
@@ -804,7 +898,7 @@ app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
         return res.status(500).json({ error: err.message });
       }
     }
-    return res.status(400).json({ error: 'Format bukti transfer tidak valid. Harus berupa file gambar valid.' });
+    return res.status(400).json({ error: 'Format bukti transfer tidak valid. Harus berupa file gambar valid atau URL HTTPS.' });
   }
 
   const mimeType = match[1];
@@ -821,8 +915,8 @@ app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
   const sizeInBytes = buffer.length;
   const maxSizeBytes = 5 * 1024 * 1024; // 5MB
 
-  if (sizeInBytes > maxSizeBytes) {
-    return res.status(400).json({ error: 'Ukuran file bukti transfer terlalu besar. Maksimal 5MB.' });
+  if (sizeInBytes === 0 || sizeInBytes > maxSizeBytes) {
+    return res.status(400).json({ error: 'Ukuran file bukti transfer tidak valid atau melebihi batas maksimal 5MB.' });
   }
 
   try {
@@ -830,11 +924,12 @@ app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
 
     if (isSupabaseEnabled && supabase) {
       const fileExtension = mimeType.split('/')[1] || 'jpg';
-      const fileName = `${req.params.id}_${Date.now()}.${fileExtension}`;
+      const safeOrderId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      const fileName = `${safeOrderId}_${Date.now()}.${fileExtension}`;
       const filePath = `receipts/${fileName}`;
 
       // Upload to Supabase Storage bucket 'payment-receipts'
-      const { data: uploadData, error: uploadError } = await supabase.storage
+      const { error: uploadError } = await supabase.storage
         .from('payment-receipts')
         .upload(filePath, buffer, {
           contentType: mimeType,
@@ -964,6 +1059,15 @@ app.get('/api/stats', authenticateAdmin, async (req: Request, res: Response) => 
   }
 });
 
+
+app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+  console.error('[DSI Server - Express Error]', err?.message || err);
+  if (res.headersSent) {
+    return next(err);
+  }
+  const status = err?.status || err?.statusCode || 500;
+  return res.status(status).json({ error: err?.message || 'Terjadi kesalahan pada server.' });
+});
 
 /* ==========================================================================
    VITE DEV ENVIRONMENT MIDDLEWARE OR STATIC SERVING

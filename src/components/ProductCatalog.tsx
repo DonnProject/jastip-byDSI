@@ -71,15 +71,26 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
-  // --- Sync active filters with URL query parameters ---
+  // --- Sync active filters with URL query parameters (preserving unrelated params such as ?track=) ---
   useEffect(() => {
-    const queryParams = new URLSearchParams();
+    const queryParams = new URLSearchParams(window.location.search);
     if (selectedCategory !== 'All') queryParams.set('category', selectedCategory);
+    else queryParams.delete('category');
+
     if (search.trim() !== '') queryParams.set('search', search);
+    else queryParams.delete('search');
+
     if (minPrice.trim() !== '') queryParams.set('minPrice', minPrice);
+    else queryParams.delete('minPrice');
+
     if (maxPrice.trim() !== '') queryParams.set('maxPrice', maxPrice);
+    else queryParams.delete('maxPrice');
+
     if (inStockOnly) queryParams.set('inStockOnly', 'true');
+    else queryParams.delete('inStockOnly');
+
     if (sortBy !== 'newest') queryParams.set('sortBy', sortBy);
+    else queryParams.delete('sortBy');
 
     const newSearch = queryParams.toString();
     const newPath = newSearch ? `?${newSearch}` : window.location.pathname;
@@ -236,7 +247,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
             <button
               id="desktop-filter-toggle-btn"
               onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-              className={`hidden md:flex items-center gap-2 px-4 py-2.5 border rounded-2xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer ${showAdvancedFilters || activeFiltersCount > 0 ? 'bg-pink-50 border-pink-200 text-pink-600' : 'bg-white border-slate-150 text-slate-600 hover:bg-slate-50'}`}
+              className={`hidden md:flex items-center gap-2 px-4 py-2.5 border rounded-2xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer ${showAdvancedFilters || activeFiltersCount > 0 ? 'bg-pink-50 border-pink-200 text-pink-600' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>Filter</span>
@@ -288,6 +299,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
+                    min="0"
                     placeholder="Min"
                     value={minPrice}
                     onChange={(e) => setMinPrice(e.target.value)}
@@ -296,6 +308,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
                   <span className="text-slate-300 text-xs">—</span>
                   <input
                     type="number"
+                    min="0"
                     placeholder="Max"
                     value={maxPrice}
                     onChange={(e) => setMaxPrice(e.target.value)}
@@ -385,27 +398,27 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
           <div className="flex flex-wrap justify-center gap-1.5 max-w-sm mx-auto p-3 bg-slate-50/50 rounded-2xl border border-slate-100/40 text-[10px]">
             <span className="text-slate-400 font-light block w-full mb-1">Filter aktif:</span>
             {selectedCategory !== 'All' && (
-              <span className="bg-white border border-slate-150 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
+              <span className="bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
                 Kategori: {CATEGORY_TABS_MAP[selectedCategory]}
               </span>
             )}
             {search && (
-              <span className="bg-white border border-slate-150 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
+              <span className="bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
                 Cari: "{search}"
               </span>
             )}
             {minPrice && (
-              <span className="bg-white border border-slate-150 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
+              <span className="bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
                 Min: Rp {Number(minPrice).toLocaleString('id-ID')}
               </span>
             )}
             {maxPrice && (
-              <span className="bg-white border border-slate-150 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
+              <span className="bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
                 Max: Rp {Number(maxPrice).toLocaleString('id-ID')}
               </span>
             )}
             {inStockOnly && (
-              <span className="bg-white border border-slate-150 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
+              <span className="bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded-lg font-medium">
                 Ready Stock
               </span>
             )}
@@ -423,7 +436,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
               <RefreshCw className="w-3.5 h-3.5" /> Atur Ulang Filter
             </button>
             <a
-              href="https://wa.me/6281234567890?text=Halo%20Jastip%20byDSI,%20saya%20ingin%20request%20custom%20jastip%20produk%20spesifik..."
+              href="https://wa.me/6285649059650?text=Halo%20Jastip%20byDSI,%20saya%20ingin%20request%20custom%20jastip%20produk%20spesifik..."
               target="_blank"
               rel="noopener noreferrer"
               className="px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5"
@@ -553,19 +566,21 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
                   <div className="relative">
                     <input
                       type="number"
+                      min="0"
                       placeholder="Min"
                       value={minPrice}
                       onChange={(e) => setMinPrice(e.target.value)}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-150 rounded-xl text-xs focus:outline-none focus:border-pink-300 text-slate-700 font-medium"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-pink-300 text-slate-700 font-medium"
                     />
                   </div>
                   <div className="relative">
                     <input
                       type="number"
+                      min="0"
                       placeholder="Max"
                       value={maxPrice}
                       onChange={(e) => setMaxPrice(e.target.value)}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-150 rounded-xl text-xs focus:outline-none focus:border-pink-300 text-slate-700 font-medium"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-pink-300 text-slate-700 font-medium"
                     />
                   </div>
                 </div>

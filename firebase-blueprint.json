@@ -35,6 +35,7 @@
         "order_code": { "type": "string", "description": "Human-readable invoice code (e.g., BYDSI-0001)" },
         "customer_name": { "type": "string", "description": "Name of the customer placing the order" },
         "whatsapp": { "type": "string", "description": "WhatsApp contact phone number" },
+        "customer_email": { "type": "string", "description": "Optional customer email for automated notifications" },
         "product": { "type": "string", "description": "Name of the product pre-ordered" },
         "quantity": { "type": "integer", "description": "Amount requested" },
         "notes": { "type": "string", "description": "Special request details" },
@@ -43,7 +44,9 @@
         "created_at": { "type": "string", "description": "Timestamp ISO string when created" },
         "payment_receipt": { "type": "string", "description": "Optional payment confirmation receipt image URL" },
         "resi_number": { "type": "string", "description": "Optional shipment tracking receipt code" },
-        "admin_notes": { "type": "string", "description": "Internal shopkeeper notes" }
+        "admin_notes": { "type": "string", "description": "Internal shopkeeper notes" },
+        "notifications_log": { "type": "array", "description": "Automated notification delivery log entries" },
+        "is_deleted": { "type": "boolean", "description": "Soft-delete flag for trash management" }
       },
       "required": ["id", "order_code", "customer_name", "whatsapp", "product", "quantity", "total_price", "status", "created_at"]
     },

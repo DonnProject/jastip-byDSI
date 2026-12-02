@@ -34,14 +34,28 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
     // If no product is passed, load all available products as a dropdown selector
     if (!selectedProduct) {
       fetch('/api/products')
-        .then((r) => r.json())
+        .then(async (r) => {
+          if (!r.ok) throw new Error('Gagal memuat katalog produk.');
+          return r.json();
+        })
         .then((data) => {
-          setProductsList(data);
-          const active = data.find((p: Product) => p.stock > 0);
-          if (active) setChosenProduct(active);
+          const list = Array.isArray(data) ? data : [];
+          setProductsList(list);
+          const active = list.find((p: Product) => p.stock > 0);
+          if (active) {
+            setChosenProduct(active);
+            setQuantity(1);
+          } else {
+            setChosenProduct(null);
+            setError('Maaf, seluruh kuota produk Pre-Order saat ini sedang penuh/habis.');
+          }
+        })
+        .catch((err) => {
+          setError(err?.message || 'Gagal memuat daftar produk.');
         });
     } else {
       setChosenProduct(selectedProduct);
+      setQuantity(1);
     }
   }, [selectedProduct]);
 
@@ -127,7 +141,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
               <button
                 id="copy-code-btn"
                 onClick={handleCopyCode}
-                className="py-2 px-3 border border-pink-100 hover:border-pink-300 bg-pink-50/20 hover:bg-pink-50/60 rounded-xl text-pink-500 hover:text-pink-600 transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider shadow-3xs active:scale-95"
+                className="py-2 px-3 border border-pink-100 hover:border-pink-300 bg-pink-50/20 hover:bg-pink-50/60 rounded-xl text-pink-500 hover:text-pink-600 transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider shadow-2xs active:scale-95"
               >
                 {copiedCode ? 'Tersalin!' : <><Copy className="w-3.5 h-3.5" /> Salin Kode Lacak</>}
               </button>
@@ -145,7 +159,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400 font-light">Status:</span>
-                <span className="font-mono text-amber-650 bg-amber-50 text-amber-600 border border-amber-100 px-2.5 py-0.5 rounded font-bold text-[10px] uppercase">
+                <span className="font-mono bg-amber-50 text-amber-600 border border-amber-100 px-2.5 py-0.5 rounded font-bold text-[10px] uppercase">
                   {statusLabels[createdOrder.status as keyof typeof statusLabels] || createdOrder.status}
                 </span>
               </div>
@@ -286,7 +300,10 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                   className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700"
                   onChange={(e) => {
                     const match = productsList.find((p) => p.id === e.target.value);
-                    if (match) setChosenProduct(match);
+                    if (match) {
+                      setChosenProduct(match);
+                      setQuantity((prev) => Math.min(prev, Math.max(match.stock, 1)));
+                    }
                   }}
                   value={chosenProduct?.id || ''}
                 >
@@ -336,15 +353,20 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                 </label>
                 <select
                   id="checkout-quantity-dropdown"
-                  className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700 text-center"
-                  value={quantity}
+                  disabled={!chosenProduct || chosenProduct.stock <= 0}
+                  className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700 text-center disabled:opacity-50"
+                  value={chosenProduct && chosenProduct.stock > 0 ? quantity : 0}
                   onChange={(e) => setQuantity(Number(e.target.value))}
                 >
-                  {[...Array(Math.min(chosenProduct?.stock || 5, 5))].map((_, i) => (
-                    <option key={i + 1} value={i + 1}>
-                      {i + 1}
-                    </option>
-                  ))}
+                  {chosenProduct && chosenProduct.stock > 0 ? (
+                    [...Array(Math.min(chosenProduct.stock, 5))].map((_, i) => (
+                      <option key={i + 1} value={i + 1}>
+                        {i + 1}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={0}>0</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -371,7 +393,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                 id="checkout-notes-textarea"
                 rows={3}
                 placeholder="Contoh: Tolong sertakan kartu ucapan ulang tahun tulisan tangan. Bungkus dengan pita sutra merah muda!"
-                className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-305 focus:bg-white rounded-xl p-3 text-slate-700"
+                className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
@@ -380,8 +402,8 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
             <button
               id="submit-order-form-btn"
               type="submit"
-              disabled={loading || !chosenProduct}
-              className="w-full py-4 bg-gradient-to-r from-pink-400 to-pink-500 hover:from-pink-500 hover:to-pink-600 text-white rounded-xl font-semibold tracking-wider text-xs uppercase cursor-pointer transition-all gap-1.5 flex items-center justify-center shadow mt-2"
+              disabled={loading || !chosenProduct || chosenProduct.stock <= 0}
+              className="w-full py-4 bg-gradient-to-r from-pink-400 to-pink-500 hover:from-pink-500 hover:to-pink-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-semibold tracking-wider text-xs uppercase cursor-pointer transition-all gap-1.5 flex items-center justify-center shadow mt-2"
             >
               {loading ? 'Mengamankan slot pesanan...' : <><Send className="w-3.5 h-3.5" /> Kirim Formulir Pemesanan Pre-Order</>}
             </button>

@@ -18,13 +18,18 @@ import LoadingScreen from './components/LoadingScreen';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
+  const initialTrackCode = typeof window !== 'undefined'
+    ? (new URLSearchParams(window.location.search).get('track') || '').trim().toUpperCase()
+    : '';
   const [appLoading, setAppLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'home' | 'products' | 'track' | 'testimonials' | 'contact' | 'admin' | 'checkout'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'products' | 'track' | 'testimonials' | 'contact' | 'admin' | 'checkout'>(
+    initialTrackCode ? 'track' : 'home'
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   
   // Sourced states
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [trackCode, setTrackCode] = useState('');
+  const [trackCode, setTrackCode] = useState(initialTrackCode);
   
   // Admin Auth States
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -96,12 +101,25 @@ export default function App() {
         credentials: 'include'
       });
 
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Nama admin atau kata sandi salah');
+      const rawText = await res.text();
+      let payload: any = null;
+      try {
+        payload = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        payload = null;
       }
 
-      await res.json();
+      if (!res.ok) {
+        throw new Error(
+          payload?.error ||
+          (rawText ? `Server error (${res.status}): ${rawText.slice(0, 120)}` : 'Nama admin atau kata sandi salah')
+        );
+      }
+
+      if (!payload) {
+        throw new Error('Respons server login tidak valid.');
+      }
+
       setAdminToken('cookie-verified-session');
       setAdminUsername('');
       setAdminPassword('');
@@ -168,7 +186,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-slate-800 leading-none tracking-tight">Jastip byDSI</h1>
-              <span className="text-[9px] uppercase font-bold tracking-[0.2em] text-pink-404">Kurasi Premium</span>
+              <span className="text-[9px] uppercase font-bold tracking-[0.2em] text-pink-400">Kurasi Premium</span>
             </div>
           </button>
 
@@ -179,7 +197,7 @@ export default function App() {
                 id={`nav-${link.key}`}
                 key={link.key}
                 onClick={() => setActiveTab(link.key)}
-                className={`text-xs uppercase tracking-widest font-semibold pb-1 border-b-2 transition-all cursor-pointer ${activeTab === link.key ? 'border-pink-400 text-pink-500 font-bold' : 'border-transparent text-slate-500 hover:text-slate-850'}`}
+                className={`text-xs uppercase tracking-widest font-semibold pb-1 border-b-2 transition-all cursor-pointer ${activeTab === link.key ? 'border-pink-400 text-pink-500 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
               >
                 {link.label}
               </button>
@@ -292,7 +310,7 @@ export default function App() {
                     />
                   </div>
                   {/* Floating visual tags */}
-                  <div className="absolute -top-4 -left-4 bg-white/95 backdrop-blur-xs p-4 rounded-2xl shadow-lg border border-pink-50 text-slate-705 max-w-xs">
+                  <div className="absolute -top-4 -left-4 bg-white/95 backdrop-blur-xs p-4 rounded-2xl shadow-lg border border-pink-50 text-slate-700 max-w-xs">
                     <p className="text-[10px] uppercase font-bold text-pink-400 tracking-widest">Sourcing Pre-Order</p>
                     <p className="text-sm font-semibold mt-0.5">Stanley Quencher Pastel</p>
                     <span className="text-[10px] text-emerald-600 font-bold">● Periode PO Sedang Aktif</span>
@@ -311,7 +329,7 @@ export default function App() {
                 <p className="text-xs font-light text-slate-500 leading-relaxed max-w-2xl mx-auto mb-8">
                   Berbeda dengan toko reseller massal atau toko online biasa, <strong>Jastip byDSI</strong> menawarkan layanan kurator personal yang intim dan premium. Kami tidak menimbun barang secara massal; sebaliknya, kami secara pribadi memeriksa, mengemas, dan mengirimkan setiap produk dengan pita satin mewah, kartu ucapan tulisan tangan, serta jaminan keaslian 100% sebelum dikirim ke Indonesia.
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-slate-650 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-slate-600 text-xs">
                   <div className="space-y-1">
                     <p className="font-semibold text-slate-800">🇺🇸 Impor Resmi AS & Global</p>
                     <p className="font-light text-[11px] text-slate-400">Keaslian terjamin langsung dari store resmi.</p>
@@ -431,7 +449,7 @@ export default function App() {
                     href="https://instagram.com/jastip.bydsi"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-between p-4 bg-pink-50/20 hover:bg-pink-50/40 border border-pink-150/40 rounded-2xl transition-all cursor-pointer group"
+                    className="flex items-center justify-between p-4 bg-pink-50/20 hover:bg-pink-50/40 border border-pink-200/40 rounded-2xl transition-all cursor-pointer group"
                   >
                     <span className="flex items-center gap-3">
                       <Instagram className="w-5 h-5 text-pink-500" /> Instagram Catalog
@@ -516,7 +534,7 @@ export default function App() {
               />
             ) : (
               <div className="max-w-md mx-auto px-4 py-8 animate-fade-in">
-                <div className="bg-white border border-pink-50 rounded-3xl p-6 md:p-10 shadow-sm text-slate-705">
+                <div className="bg-white border border-pink-50 rounded-3xl p-6 md:p-10 shadow-sm text-slate-700">
                    <div className="text-center mb-8">
                     <div className="w-12 h-12 bg-pink-50 border border-pink-100 rounded-full flex items-center justify-center mx-auto mb-3">
                       <Lock className="w-5 h-5 text-pink-500" />
@@ -527,7 +545,7 @@ export default function App() {
                   </div>
 
                   {adminError && (
-                    <div className="bg-red-50 text-red-650 border border-red-100 rounded-xl p-4 text-xs mb-6 flex gap-2 items-center">
+                    <div className="bg-red-50 text-red-600 border border-red-100 rounded-xl p-4 text-xs mb-6 flex gap-2 items-center">
                       <ShieldAlert className="w-4 h-4 text-red-500 shrink-0" />
                       <p>{adminError}</p>
                     </div>
@@ -566,8 +584,8 @@ export default function App() {
                           </p>
                         </div>
                       ) : dbStatus.isFirebaseEnabled ? (
-                        <div className="space-y-1 text-slate-550 leading-relaxed font-light">
-                          <p className="font-bold text-slate-750 text-[10px] uppercase flex items-center gap-1 text-emerald-600">
+                        <div className="space-y-1 text-slate-500 leading-relaxed font-light">
+                          <p className="font-bold text-slate-700 text-[10px] uppercase flex items-center gap-1 text-emerald-600">
                             🚀 Database Cloud Aktif (Google Firestore)
                           </p>
                           <p>
@@ -604,7 +622,7 @@ export default function App() {
                         type="text"
                         required
                         placeholder="Contoh: Dony / Desi / Rori"
-                        className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-705 focus:outline-none focus:border-pink-300 focus:bg-white"
+                        className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-700 focus:outline-none focus:border-pink-300 focus:bg-white"
                         value={adminUsername}
                         onChange={(e) => setAdminUsername(e.target.value)}
                       />
@@ -618,7 +636,7 @@ export default function App() {
                           type={showPassword ? "text" : "password"}
                           required
                           placeholder="••••••••"
-                          className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 pr-10 text-slate-705 focus:outline-none focus:border-pink-300 focus:bg-white"
+                          className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 pr-10 text-slate-700 focus:outline-none focus:border-pink-300 focus:bg-white"
                           value={adminPassword}
                           onChange={(e) => setAdminPassword(e.target.value)}
                         />

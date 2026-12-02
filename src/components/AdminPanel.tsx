@@ -62,37 +62,40 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   const [syncingDb, setSyncingDb] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
 
-  const handleForceDbSync = async () => {
-    if (!window.confirm('PERINGATAN SINKRONISASI DATABASE:\nTindakan ini akan menghapus semua ulasan, katalog produk lama, pesanan jastip, dan riwayat pelacakan (tracking) yang tersimpan di database cloud (Cloud Firestore/Supabase), kemudian menggantinya dengan catalog data awal yang baru & bersih sesuai isi kode program saat ini di AI Studio.\n\nApakah Anda yakin ingin melakukan pengaturan ulang penuh dan sinkronisasi data sekarang?')) {
-      return;
-    }
+  const handleForceDbSync = () => {
+    requestConfirmation(
+      'Paksa Sinkronisasi Catalog',
+      'PERINGATAN: Tindakan ini akan menghapus semua ulasan, katalog produk lama, pesanan jastip, dan riwayat pelacakan di database cloud, lalu menggantinya dengan katalog default AI Studio. Lanjutkan?',
+      async () => {
+        setSyncingDb(true);
+        setSyncSuccessMsg(null);
+        setErrorMsg(null);
 
-    setSyncingDb(true);
-    setSyncSuccessMsg(null);
-    setErrorMsg(null);
+        try {
+          const res = await fetch('/api/db-seed?force=true', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ force: true }),
+            credentials: 'include'
+          });
 
-    try {
-      const res = await fetch('/api/db-seed?force=true', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ force: true }),
-        credentials: 'include'
-      });
+          const resData = await res.json();
+          if (!res.ok) {
+            throw new Error(resData.error || 'Server error during synchronization.');
+          }
 
-      const resData = await res.json();
-      if (!res.ok) {
-        throw new Error(resData.error || 'Server error during synchronization.');
-      }
-
-      setSyncSuccessMsg('Sukses! Database cloud Anda telah dibersihkan dan diselaraskan penuh sesuai data catalog kode default AI Studio.');
-      await loadAllData();
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Gagal melakukan sinkronisasi database.');
-    } finally {
-      setSyncingDb(false);
-    }
+          setSyncSuccessMsg('Sukses! Database cloud Anda telah dibersihkan dan diselaraskan penuh sesuai data catalog kode default AI Studio.');
+          await loadAllData(false);
+        } catch (err: any) {
+          setErrorMsg(err.message || 'Gagal melakukan sinkronisasi database.');
+        } finally {
+          setSyncingDb(false);
+        }
+      },
+      { confirmText: 'Ya, Sinkronkan', theme: 'rose' }
+    );
   };
 
   // Product Modals / Forms
@@ -136,6 +139,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   const handleCopyInvoiceTextAdmin = () => {
     if (!showInvoiceModalOrder) return;
     const itemsText = `${showInvoiceModalOrder.product} (x${showInvoiceModalOrder.quantity}) - Rp ${showInvoiceModalOrder.total_price.toLocaleString('id-ID')}`;
+    const paymentStatusLabel = showInvoiceModalOrder.status === TrackingStatus.WAITING_FOR_PAYMENT
+      ? 'MENUNGGU PEMBAYARAN'
+      : 'LUNAS (Terverifikasi)';
     const txt = `📋 STRUK BELANJA JASTIP byDSI (ADMIN COPY)\n` +
                 `===============================\n` +
                 `Kode Pesanan: ${showInvoiceModalOrder.order_code}\n` +
@@ -143,7 +149,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 `Tanggal: ${new Date(showInvoiceModalOrder.created_at).toLocaleString('id-ID')}\n` +
                 `Produk: ${itemsText}\n` +
                 `Total Tagihan: Rp ${showInvoiceModalOrder.total_price.toLocaleString('id-ID')}\n` +
-                `Status Pembayaran: LUNAS (Terverifikasi)\n` +
+                `Status Pembayaran: ${paymentStatusLabel}\n` +
                 `===============================`;
     navigator.clipboard.writeText(txt);
     setCopiedInvoice(true);
@@ -194,6 +200,15 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     'Content-Type': 'application/json'
   };
 
+  const readJsonSafe = async (res: Response) => {
+    const rawText = await res.text();
+    try {
+      return rawText ? JSON.parse(rawText) : null;
+    } catch {
+      throw new Error(`Server error (${res.status}): ${rawText.slice(0, 140) || 'Respons bukan JSON'}`);
+    }
+  };
+
   const loadAllData = async (isBackground = false) => {
     if (!isBackground) setLoading(true);
     setErrorMsg(null);
@@ -202,8 +217,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       try {
         const rDbStatus = await fetch('/api/db-status', { credentials: 'include' });
         if (rDbStatus.ok) {
-          const dataStatus = await rDbStatus.json();
-          setDbStatus(dataStatus);
+          const dataStatus = await readJsonSafe(rDbStatus);
+          if (dataStatus) setDbStatus(dataStatus);
         }
       } catch (e) {
         console.warn('Failed to check database status:', e);
@@ -211,24 +226,28 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
       // Products
       const rProds = await fetch('/api/products', { credentials: 'include' });
-      const dataProds = await rProds.json();
-      setProducts(dataProds);
+      if (rProds.ok) {
+        const dataProds = await readJsonSafe(rProds);
+        setProducts(Array.isArray(dataProds) ? dataProds : []);
+      }
 
       // Orders
       const rOrders = await fetch('/api/orders', { headers, credentials: 'include' });
-      const dataOrders = await rOrders.json();
-      if (!rOrders.ok) throw new Error(dataOrders.error || 'Failed to sync orders.');
-      setOrders(dataOrders);
+      const dataOrders = await readJsonSafe(rOrders);
+      if (!rOrders.ok) throw new Error(dataOrders?.error || 'Failed to sync orders.');
+      setOrders(Array.isArray(dataOrders) ? dataOrders : []);
 
       // Testimonials
       const rTestis = await fetch('/api/testimonials', { credentials: 'include' });
-      const dataTestis = await rTestis.json();
-      setTestimonials(dataTestis);
+      if (rTestis.ok) {
+        const dataTestis = await readJsonSafe(rTestis);
+        setTestimonials(Array.isArray(dataTestis) ? dataTestis : []);
+      }
 
       // Stats
       const rStats = await fetch('/api/stats', { headers, credentials: 'include' });
-      const dataStats = await rStats.json();
-      if (!rStats.ok) throw new Error(dataStats.error || 'Failed to load sales database stats.');
+      const dataStats = await readJsonSafe(rStats);
+      if (!rStats.ok) throw new Error(dataStats?.error || 'Failed to load sales database stats.');
       setStats(dataStats);
 
     } catch (err: any) {
@@ -273,12 +292,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pName || !pPrice || pStock === undefined || !pImage) {
-      alert('Mohon lengkapi semua bidang informasi produk.');
+    if (!pName.trim() || !pPrice || pStock === undefined || !pImage.trim()) {
+      setErrorMsg('Mohon lengkapi semua bidang informasi produk.');
       return;
     }
 
     setActionLoading(true);
+    setErrorMsg(null);
     try {
       const url = editingProductId ? `/api/products/${editingProductId}` : '/api/products';
       const method = editingProductId ? 'PUT' : 'POST';
@@ -303,9 +323,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       }
 
       setProductFormOpen(false);
-      loadAllData();
+      loadAllData(false);
     } catch (err: any) {
-      alert(err.message || 'Terjadi kesalahan sistem saat menyimpan produk.');
+      setErrorMsg(err.message || 'Terjadi kesalahan sistem saat menyimpan produk.');
     } finally {
       setActionLoading(false);
     }
@@ -408,6 +428,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   };
 
   const handleUpdateOrderStatus = async (orderId: string, status: TrackingStatus) => {
+    setErrorMsg(null);
     try {
       const res = await fetch(`/api/orders/${orderId}/status`, {
         method: 'PUT',
@@ -419,9 +440,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         const err = await res.json();
         throw new Error(err.error || 'Gagal memperbarui status pelacakan pesanan.');
       }
-      loadAllData();
+      loadAllData(false);
     } catch (err: any) {
-      alert(err.message);
+      setErrorMsg(err.message || 'Gagal memperbarui status pesanan.');
     }
   };
 
@@ -430,6 +451,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     if (!detailedStatusOrder) return;
     
     setActionLoading(true);
+    setErrorMsg(null);
     try {
       const res = await fetch(`/api/orders/${detailedStatusOrder.id}/status`, {
         method: 'PUT',
@@ -448,9 +470,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       }
       
       setDetailedStatusOrder(null);
-      loadAllData();
+      loadAllData(false);
     } catch (err: any) {
-      alert(err.message || 'Terjadi kesalahan sistem.');
+      setErrorMsg(err.message || 'Terjadi kesalahan sistem.');
     } finally {
       setActionLoading(false);
     }
@@ -466,7 +488,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   const exportOrdersToCSV = () => {
     const listToExport = filteredOrders;
     if (listToExport.length === 0) {
-      alert("Tidak ada data pesanan untuk diekspor sesuai filter saat ini.");
+      setErrorMsg("Tidak ada data pesanan untuk diekspor sesuai filter saat ini.");
       return;
     }
     
@@ -533,8 +555,10 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   // Filter orders
   const filteredOrders = orders.filter((o) => {
     const isDeletedMatch = showDeletedOnly ? !!o.is_deleted : !o.is_deleted;
-    const matchesSearch = o.customer_name.toLowerCase().includes(orderSearch.toLowerCase()) || 
-                          o.order_code.toLowerCase().includes(orderSearch.toLowerCase());
+    const term = orderSearch.toLowerCase();
+    const matchesSearch = o.customer_name.toLowerCase().includes(term) || 
+                          o.order_code.toLowerCase().includes(term) ||
+                          (o.product || '').toLowerCase().includes(term);
     const matchesStatus = orderFilter === 'All' || o.status === orderFilter;
     return isDeletedMatch && matchesSearch && matchesStatus;
   });
@@ -553,7 +577,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
         <div className="flex items-center gap-3">
           <button
             id="admin-sync-btn"
-            onClick={loadAllData}
+            onClick={() => loadAllData(false)}
             title="Sinkronisasi Database"
             className="p-3 bg-white border border-slate-100 rounded-xl hover:bg-slate-50 text-slate-500 transition-all cursor-pointer"
           >
@@ -570,12 +594,17 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       </div>
 
       {errorMsg && (
-        <div className="bg-red-50 text-red-656 border border-red-100 rounded-2xl p-5 mb-8 text-sm flex gap-3 items-center">
-          <ShieldAlert className="w-5 h-5 text-red-500" />
-          <div>
-            <p className="font-semibold">Kesalahan Server Butik</p>
-            <p className="text-xs text-red-500 mt-1">{errorMsg}</p>
+        <div className="bg-red-50 text-red-600 border border-red-100 rounded-2xl p-5 mb-8 text-sm flex gap-3 items-center justify-between">
+          <div className="flex gap-3 items-center">
+            <ShieldAlert className="w-5 h-5 text-red-500 shrink-0" />
+            <div>
+              <p className="font-semibold">Pemberitahuan Sistem</p>
+              <p className="text-xs text-red-500 mt-1">{errorMsg}</p>
+            </div>
           </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-red-400 hover:text-red-600 p-1 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -588,7 +617,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             id={`admin-tab-${tab}`}
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-xs uppercase tracking-wider font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap ${activeTab === tab ? 'bg-white text-slate-800 shadow-sm border border-slate-200/30' : 'text-slate-400 hover:text-slate-705'}`}
+            className={`px-4 py-2 text-xs uppercase tracking-wider font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap ${activeTab === tab ? 'bg-white text-slate-800 shadow-sm border border-slate-200/30' : 'text-slate-400 hover:text-slate-700'}`}
           >
             {ADMIN_TAB_LABELS[tab]}
           </button>
@@ -802,7 +831,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   {/* Selesai */}
                   <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
                     <div className="space-y-1">
-                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-650">Selesai / Diterima</p>
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-600">Selesai / Diterima</p>
                       <h5 className="text-xl font-extrabold text-slate-800">
                         {stats.ordersByStatus['Completed'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
                       </h5>
@@ -824,7 +853,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <BarChart2 className="w-4 h-4 text-pink-400" /> Tren Omset Bulanan (Omset)
                   </h4>
                   {stats.monthlyOrders.length === 0 ? (
-                    <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
+                    <div className="h-64 flex items-center justify-center text-slate-300 text-xs">
                       Belum ada tren penjualan untuk bulan ini.
                     </div>
                   ) : (
@@ -852,7 +881,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <TrendingUp className="w-4 h-4 text-indigo-400" /> Tren Reservasi Harian (30 Hari Terakhir)
                   </h4>
                   {stats.dailyOrders30d.length === 0 ? (
-                    <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
+                    <div className="h-64 flex items-center justify-center text-slate-300 text-xs">
                       Belum ada data transaksi harian.
                     </div>
                   ) : (
@@ -898,7 +927,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       <Package className="w-4 h-4 text-pink-400" /> Proporsi Kategori Jastip
                     </h4>
                     {stats.categoryDistribution.length === 0 ? (
-                      <div className="h-48 flex items-center justify-center text-slate-350 text-xs text-center">
+                      <div className="h-48 flex items-center justify-center text-slate-300 text-xs text-center">
                         Belum ada distribusi minat produk.
                       </div>
                     ) : (
@@ -934,7 +963,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <ShoppingBag className="w-4 h-4 text-pink-400" /> Produk Terpopuler (Unit Reservasi)
                   </h4>
                   {stats.popularProducts.length === 0 ? (
-                    <div className="h-64 flex items-center justify-center text-slate-350 text-xs">
+                    <div className="h-64 flex items-center justify-center text-slate-300 text-xs">
                       Belum ada data produk populer.
                     </div>
                   ) : (
@@ -1024,7 +1053,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                  <div className="space-y-4 text-xs text-slate-505 leading-relaxed font-light">
+                  <div className="space-y-4 text-xs text-slate-500 leading-relaxed font-light">
                     <p>
                       Ketika pertama kali meluncurkan web jastip yang sudah dideploy ke server produksi (seperti Cloud Run, Vercel, dll.), basis data cloud mungkin dalam kondisi kosong atau berisi data lama.
                     </p>
@@ -1035,7 +1064,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                   <div className="p-4 rounded-xl border border-pink-50 bg-pink-100/10 flex flex-col justify-between h-full space-y-4">
                     <div>
-                      <h5 className="text-xs font-bold text-slate-705 uppercase tracking-wider mb-1">Aksi Penyelarasan Sistem</h5>
+                      <h5 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Aksi Penyelarasan Sistem</h5>
                       <p className="text-[11px] text-slate-500 leading-normal font-light">
                         Mengatur ulang basis data dan mengisi ulang dengan data katalog produk murni default dari server AI Studio.
                       </p>
@@ -1060,7 +1089,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                         </>
                       ) : (
                         <>
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <RefreshCw className="w-3.5 h-3.5" />
                           Paksa Sinkronisasi Catalog
                         </>
                       )}
@@ -1101,7 +1130,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                           type="text"
                           required
                           placeholder="Stanley Peach Horizon 40oz"
-                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                           value={pName}
                           onChange={(e) => setPName(e.target.value)}
                         />
@@ -1109,10 +1138,10 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Kategori</label>
+                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Kategori</label>
                           <select
                             id="admin-p-category"
-                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                             value={pCategory}
                             onChange={(e) => setPCategory(e.target.value as CategoryType)}
                           >
@@ -1121,13 +1150,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                         </div>
 
                         <div>
-                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Harga (IDR)</label>
+                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Harga (IDR)</label>
                           <input
                             id="admin-p-price"
                             type="number"
                             required
                             min={0}
-                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                             value={pPrice}
                             onChange={(e) => setPPrice(Number(e.target.value))}
                           />
@@ -1136,19 +1165,19 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Kuota Slot Pre-Order</label>
+                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Kuota Slot Pre-Order</label>
                           <input
                             id="admin-p-stock"
                             type="number"
                             required
                             min={0}
-                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                            className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                             value={pStock}
                             onChange={(e) => setPStock(Number(e.target.value))}
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Status Ketersediaan</label>
+                          <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Status Ketersediaan</label>
                           <div className="p-3 text-xs bg-slate-50 border border-slate-100 rounded-xl text-slate-500 text-center font-bold">
                             {pStock === 0 ? 'HABIS TERJUAL' : 'OPEN PRE-ORDER'}
                           </div>
@@ -1156,13 +1185,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">URL Sumber Gambar</label>
+                        <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">URL Sumber Gambar</label>
                         <input
                           id="admin-p-image"
                           type="text"
                           required
                           placeholder="https://images.unsplash.com/..."
-                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                           value={pImage}
                           onChange={(e) => setPImage(e.target.value)}
                         />
@@ -1259,7 +1288,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                             id="admin-p-image"
                             type="text"
                             placeholder="https://images.unsplash.com/example.jpg"
-                            className="w-full bg-white border border-slate-100 text-[11px] rounded-xl p-2.5 text-slate-705"
+                            className="w-full bg-white border border-slate-100 text-[11px] rounded-xl p-2.5 text-slate-700"
                             value={pImage.startsWith('data:') ? '' : pImage}
                             onChange={(e) => setPImage(e.target.value)}
                           />
@@ -1267,12 +1296,12 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase font-bold tracking-widest text-slate-404 block mb-1">Deskripsi & Cerita Produk</label>
+                        <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Deskripsi & Cerita Produk</label>
                         <textarea
                           id="admin-p-description"
                           rows={3}
                           placeholder="Tulis deskripsi mewah dan cerita estetik mengenai produk tumbler ini..."
-                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                          className="w-full bg-white border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                           value={pDescription}
                           onChange={(e) => setPDescription(e.target.value)}
                         />
@@ -1325,14 +1354,14 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     </div>
 
                     <div className="px-4 pb-4 flex justify-between items-center border-t border-slate-50 pt-3">
-                      <span className="text-xs text-slate-450 font-light">
+                      <span className="text-xs text-slate-400 font-light">
                         Sisa Slot: <span className="font-bold text-slate-700">{p.stock} buah</span>
                       </span>
                       <div className="flex gap-1">
                         <button
                           id={`edit-prod-${p.id}`}
                           onClick={() => handleOpenEditProduct(p)}
-                          className="p-2 border border-slate-100 hover:border-pink-200 text-slate-550 hover:text-pink-500 rounded-lg bg-slate-50/50 hover:bg-white cursor-pointer transition-all"
+                          className="p-2 border border-slate-100 hover:border-pink-200 text-slate-500 hover:text-pink-500 rounded-lg bg-slate-50/50 hover:bg-white cursor-pointer transition-all"
                           title="Ubah detail produk"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -1340,7 +1369,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                         <button
                           id={`del-prod-${p.id}`}
                           onClick={() => handleDeleteProduct(p.id)}
-                          className="p-2 border border-slate-100 hover:border-red-200 text-slate-550 hover:text-red-500 rounded-lg bg-slate-50/50 hover:bg-white cursor-pointer transition-all"
+                          className="p-2 border border-slate-100 hover:border-red-200 text-slate-500 hover:text-red-500 rounded-lg bg-slate-50/50 hover:bg-white cursor-pointer transition-all"
                           title="Hapus produk"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1376,7 +1405,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <span className="text-xs text-slate-400 font-light whitespace-nowrap">Status:</span>
                     <select
                       id="admin-order-filter-dropdown"
-                      className="bg-slate-50 border border-slate-150 rounded-xl px-3 py-2 text-xs font-semibold uppercase text-slate-600 focus:outline-none focus:bg-white cursor-pointer"
+                      className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold uppercase text-slate-600 focus:outline-none focus:bg-white cursor-pointer"
                       value={orderFilter}
                       onChange={(e) => setOrderFilter(e.target.value)}
                     >
@@ -1391,7 +1420,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     id="toggle-deleted-orders"
                     type="button"
                     onClick={() => setShowDeletedOnly(!showDeletedOnly)}
-                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs border ${showDeletedOnly ? 'bg-slate-800 text-white border-slate-950 hover:bg-slate-700' : 'bg-rose-50 text-rose-600 border-rose-100/50 hover:bg-rose-100'}`}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs border ${showDeletedOnly ? 'bg-slate-800 text-white border-slate-950 hover:bg-slate-700' : 'bg-rose-50 text-rose-600 border-rose-100/50 hover:bg-rose-100'}`}
                   >
                     {showDeletedOnly ? (
                       <>
@@ -1408,7 +1437,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     id="export-csv-btn"
                     type="button"
                     onClick={exportOrdersToCSV}
-                    className="flex items-center gap-1.5 px-4 py-2 bg-pink-50 hover:bg-pink-100 text-pink-600 border border-pink-100/50 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs"
+                    className="flex items-center gap-1.5 px-4 py-2 bg-pink-50 hover:bg-pink-100 text-pink-600 border border-pink-100/50 rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs"
                     title="Ekspor CSV Laporan Transaksi"
                   >
                     <Download className="w-3.5 h-3.5" /> Ekspor CSV
@@ -1486,10 +1515,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                                   <button
                                     id={`verify-receipt-${o.id}`}
                                     type="button"
-                                    onClick={async () => {
-                                      if (confirm(`Verifikasi pembayaran untuk pesanan ${o.order_code}? Status akan diubah menjadi 'Paid' (Pembayaran Diterima).`)) {
-                                        await handleUpdateOrderStatus(o.id, TrackingStatus.PAID);
-                                      }
+                                    onClick={() => {
+                                      requestConfirmation(
+                                        'Verifikasi Pembayaran',
+                                        `Verifikasi pembayaran untuk pesanan ${o.order_code}? Status akan diubah menjadi 'Pembayaran Diterima' (Paid).`,
+                                        () => handleUpdateOrderStatus(o.id, TrackingStatus.PAID),
+                                        { confirmText: 'Ya, Verifikasi Paid', theme: 'emerald' }
+                                      );
                                     }}
                                     className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full transition-all font-bold text-[10px] cursor-pointer shadow-2xs"
                                   >
@@ -1520,7 +1552,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               href={`https://wa.me/${o.whatsapp}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="font-semibold text-emerald-650 hover:underline flex items-center gap-1 md:mt-0.5"
+                              className="font-semibold text-emerald-600 hover:underline flex items-center gap-1 md:mt-0.5"
                             >
                               +{o.whatsapp} <ExternalLink className="w-2.5 h-2.5" />
                             </a>
@@ -1534,7 +1566,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                         </div>
 
                         <div>
-                          <span className="text-[9px] uppercase font-bold tracking-widest text-slate-404 block">Produk Pemesanan Jastip</span>
+                          <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block">Produk Pemesanan Jastip</span>
                           <span className="text-xs font-medium text-slate-700">{o.product} <span className="font-bold text-slate-400">x{o.quantity}</span></span>
                         </div>
 
@@ -1550,12 +1582,12 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                             {o.resi_number && (
                               <div className="text-xs">
                                 <span className="text-[9px] uppercase font-bold text-slate-400 block font-mono">Resi Pengiriman Domestik</span>
-                                <span className="font-mono font-medium text-slate-850 bg-slate-50 border border-slate-100 px-1.5 py-0.5 rounded text-[11px]">{o.resi_number}</span>
+                                <span className="font-mono font-medium text-slate-800 bg-slate-50 border border-slate-100 px-1.5 py-0.5 rounded text-[11px]">{o.resi_number}</span>
                               </div>
                             )}
                             {o.admin_notes && (
                               <div className="text-xs">
-                                <span className="text-[9px] uppercase font-bold text-slate-404 block">Catatan Sourcing Admin</span>
+                                <span className="text-[9px] uppercase font-bold text-slate-400 block">Catatan Sourcing Admin</span>
                                 <p className="text-slate-500 italic text-[11px] truncate" title={o.admin_notes}>"{o.admin_notes}"</p>
                               </div>
                             )}
@@ -1571,7 +1603,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`restore-order-btn-${o.id}`}
                               type="button"
                               onClick={() => handleRestoreOrder(o.id)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <RotateCcw className="w-3.5 h-3.5" /> Kembalikan Reservasi
                             </button>
@@ -1580,7 +1612,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`permanent-delete-order-btn-${o.id}`}
                               type="button"
                               onClick={() => handleDeleteOrderPermanently(o.id)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-250/20 rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/40 rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <Trash2 className="w-3.5 h-3.5 text-rose-500" /> Hapus Permanen
                             </button>
@@ -1591,7 +1623,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`update-detail-btn-${o.id}`}
                               type="button"
                               onClick={() => openDetailedStatusModal(o)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-pink-500 hover:bg-pink-600 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-pink-500 hover:bg-pink-600 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <Edit3 className="w-3.5 h-3.5" /> Ubah Status & Resi
                             </button>
@@ -1600,7 +1632,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`quick-whatsapp-btn-${o.id}`}
                               type="button"
                               onClick={() => setWaModalOrder(o)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <MessageSquare className="w-3.5 h-3.5" /> Notifikasi WhatsApp
                             </button>
@@ -1609,7 +1641,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`print-invoice-btn-${o.id}`}
                               type="button"
                               onClick={() => setShowInvoiceModalOrder(o)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <Receipt className="w-3.5 h-3.5 text-pink-500" /> Cetak Struk Belanja
                             </button>
@@ -1618,7 +1650,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               id={`delete-order-btn-${o.id}`}
                               type="button"
                               onClick={() => handleDeleteOrder(o.id)}
-                              className="w-full flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-250/20 rounded-xl py-2 text-[11px] font-bold uppercase tracking-wider transition-all shadow-3xs cursor-pointer active:scale-98"
+                              className="w-full flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/40 rounded-xl py-2 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <Trash2 className="w-3.5 h-3.5 text-rose-500" /> Hapus Reservasi
                             </button>
@@ -1672,7 +1704,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       <img src={t.image} alt={t.customer_name} className="w-8 h-8 rounded-full object-cover shrink-0" />
                       <div>
                         <h4 className="text-xs font-semibold text-slate-800 leading-tight">{t.customer_name}</h4>
-                        <span className="text-[9px] uppercase tracking-widest text-pink-404 font-extrabold block">Penulis Ulasan</span>
+                        <span className="text-[9px] uppercase tracking-widest text-pink-400 font-extrabold block">Penulis Ulasan</span>
                       </div>
                     </div>
                   </div>
@@ -1694,7 +1726,10 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
               </div>
               <button 
                 id="close-lightbox-btn"
-                onClick={() => setReceiptLightbox(null)}
+                onClick={() => {
+                  setReceiptLightbox(null);
+                  setReceiptLightboxOrder(null);
+                }}
                 className="text-slate-400 hover:text-rose-500 font-bold uppercase text-[10px] tracking-wider bg-slate-50 border border-slate-100 hover:bg-rose-50 px-3 py-1.5 rounded-full transition-all cursor-pointer"
               >
                 Close
@@ -1720,16 +1755,15 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   type="button"
                   onClick={async () => {
                     await handleUpdateOrderStatus(receiptLightboxOrder.id, TrackingStatus.PAID);
-                    // Update order locally in current lightbox state
-                    setReceiptLightboxOrder({ ...receiptLightboxOrder, status: TrackingStatus.PAID });
-                    setReceiptLightbox(null); // Close the lightbox on verify
+                    setReceiptLightboxOrder(null);
+                    setReceiptLightbox(null);
                   }}
                   className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-sm active:scale-95 shrink-0"
                 >
                   <Check className="w-4 h-4 stroke-[3]" /> Verifikasi & Tandai Paid
                 </button>
               ) : (
-                <span className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-750 border border-emerald-200 rounded-xl font-bold text-xs shrink-0">
+                <span className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-bold text-xs shrink-0">
                   ✓ Pembayaran Terverifikasi (Paid)
                 </span>
               )}
@@ -1744,8 +1778,8 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
           <div className="bg-white rounded-3xl p-6 md:p-8 w-full max-w-lg border border-pink-50 shadow-2xl space-y-6 animate-scale-up">
             <div className="flex justify-between items-center border-b border-rose-50 pb-4">
               <div>
-                <span className="text-[10px] tracking-widest font-extrabold text-pink-505 uppercase font-mono">Modul Manajer Sourcing</span>
-                <h3 className="text-base font-bold text-slate-850">Ubah Status & Alur Pelacakan</h3>
+                <span className="text-[10px] tracking-widest font-extrabold text-pink-500 uppercase font-mono">Modul Manajer Sourcing</span>
+                <h3 className="text-base font-bold text-slate-800">Ubah Status & Alur Pelacakan</h3>
               </div>
               <button 
                 id="close-dst-btn"
@@ -1769,7 +1803,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1">Status Pelacakan Aktif</label>
                 <select
                   id="modal-dst-status"
-                  className="w-full bg-slate-50 border border-slate-100 text-xs font-semibold uppercase rounded-xl p-3 text-slate-705 focus:outline-none focus:bg-white cursor-pointer"
+                  className="w-full bg-slate-50 border border-slate-100 text-xs font-semibold uppercase rounded-xl p-3 text-slate-700 focus:outline-none focus:bg-white cursor-pointer"
                   value={dstStatus}
                   onChange={(e) => {
                     const newStatus = e.target.value as TrackingStatus;
@@ -1796,11 +1830,11 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="modal-dst-resi"
                   type="text"
                   placeholder="Contoh: JNE0194883103 atau JT882039148"
-                  className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                  className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                   value={dstResi}
                   onChange={(e) => setDstResi(e.target.value)}
                 />
-                <p className="text-[9px] text-slate-404 mt-1">Kosongkan jika paket belum diserahkan ke kurir lokal Indonesia.</p>
+                <p className="text-[9px] text-slate-400 mt-1">Kosongkan jika paket belum diserahkan ke kurir lokal Indonesia.</p>
               </div>
 
               <div>
@@ -1809,11 +1843,11 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="modal-dst-notes"
                   rows={2}
                   placeholder="Contoh: Paket sedang dalam transit menuju Hub Munich atau Barang sudah lulus inspeksi butik."
-                  className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-705"
+                  className="w-full bg-slate-50 border border-slate-100 text-xs rounded-xl p-3 text-slate-700"
                   value={dstNotes}
                   onChange={(e) => setDstNotes(e.target.value)}
                 />
-                <p className="text-[9px] text-slate-404 mt-1">Catatan ini akan tersaji langsung dalam timeline halaman pelacakan klien secara real-time.</p>
+                <p className="text-[9px] text-slate-400 mt-1">Catatan ini akan tersaji langsung dalam timeline halaman pelacakan klien secara real-time.</p>
               </div>
 
               <div className="border-t border-slate-100 pt-4 mt-2">
@@ -1873,7 +1907,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             <p className="text-xs text-slate-500 font-light leading-relaxed">
               Anda akan memundurkan status pesanan dari <strong>{statusLabels[detailedStatusOrder.status as TrackingStatus] || detailedStatusOrder.status}</strong> kembali ke <strong>{statusLabels[pendingBackwardStatus] || pendingBackwardStatus}</strong>.
             </p>
-            <p className="text-[11px] text-slate-404 font-light bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+            <p className="text-[11px] text-slate-400 font-light bg-slate-50 p-2.5 rounded-lg border border-slate-100">
               Tindakan memundurkan status biasanya dilakukan jika ada pembatalan atau verifikasi ulang pembayaran.
             </p>
             <div className="flex gap-3 pt-2">
@@ -1919,7 +1953,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             </div>
 
             <div className="space-y-4 text-left">
-              <p className="text-xs text-slate-505 font-light leading-relaxed">
+              <p className="text-xs text-slate-500 font-light leading-relaxed">
                 Pilih salah satu templat notifikasi siap pakai di bawah ini. Sistem kami akan menyusun pesan kustom secara dinamis sesuai detail pembelian klien dan meluncurkannya ke WhatsApp:
               </p>
 
@@ -1937,7 +1971,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   <p className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
                     <CheckSquare className="w-3.5 h-3.5" /> 1. Pemberitahuan Tagihan Pembayaran
                   </p>
-                  <p className="text-[10px] text-slate-404 font-mono">Skenario: Klien baru melakukan reservasi pre-order tapi belum transfer / kirim bukti bayar.</p>
+                  <p className="text-[10px] text-slate-400 font-mono">Skenario: Klien baru melakukan reservasi pre-order tapi belum transfer / kirim bukti bayar.</p>
                 </button>
 
                 {/* Template 2 CARD */}
@@ -1953,7 +1987,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   <p className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
                     <CheckSquare className="w-3.5 h-3.5" /> 2. Konfirmasi Sourcing Hub Munich (Ready)
                   </p>
-                  <p className="text-[10px] text-slate-404 font-mono">Skenario: Sourcing specialist sukses mengamankan produk asli dari butik Jerman / luar negeri.</p>
+                  <p className="text-[10px] text-slate-400 font-mono">Skenario: Sourcing specialist sukses mengamankan produk asli dari butik Jerman / luar negeri.</p>
                 </button>
 
                 {/* Template 3 CARD */}
@@ -1969,7 +2003,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   <p className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
                     <CheckSquare className="w-3.5 h-3.5" /> 3. Kabar Pengiriman Domestik & Paket Resi
                   </p>
-                  <p className="text-[10px] text-slate-404 font-mono">Skenario: Paket tumbler sudah lolos bea cukai RI dan diserahkan ke logistik nasional beserta No. Resi.</p>
+                  <p className="text-[10px] text-slate-400 font-mono">Skenario: Paket tumbler sudah lolos bea cukai RI dan diserahkan ke logistik nasional beserta No. Resi.</p>
                 </button>
               </div>
 
@@ -2002,7 +2036,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     const printUrl = `/api/orders/print/${showInvoiceModalOrder.order_code}`;
                     window.open(printUrl, '_blank');
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-3xs hover:shadow-2xs"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs"
                 >
                   <Printer className="w-3.5 h-3.5" /> Cetak / PDF
                 </button>
@@ -2019,17 +2053,17 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
 
             {/* Receipt Thermal/Paper Visual Representation */}
-            <div className="print-receipt-container bg-slate-50 border border-slate-200/60 rounded-2xl p-5 font-mono text-xs text-slate-700 shadow-3xs relative overflow-hidden print:bg-white print:border-none">
+            <div className="print-receipt-container bg-slate-50 border border-slate-200/60 rounded-2xl p-5 font-mono text-xs text-slate-700 shadow-2xs relative overflow-hidden print:bg-white print:border-none">
               {/* Decorative Jagged Receipt Top */}
               <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-radial from-slate-200 to-transparent bg-[length:10px_6px] bg-repeat-x print:hidden"></div>
               
               <div className="space-y-4 pt-1">
                 {/* Brand Logo & Location */}
                 <div className="text-center space-y-1">
-                  <h4 className="text-sm font-extrabold text-slate-850 tracking-wider">★ JASTIP byDSI ★</h4>
+                  <h4 className="text-sm font-extrabold text-slate-800 tracking-wider">★ JASTIP byDSI ★</h4>
                   <p className="text-[10px] text-slate-400 font-light leading-none">PREMIUM SOURCING CONCIERGE</p>
                   <p className="text-[9px] text-slate-400 uppercase">Munich Hub (DE) • Jakarta Sorting (ID)</p>
-                  <p className="text-[9px] text-slate-405 italic">WhatsApp: +62 856-4905-9650 (byDSI Support)</p>
+                  <p className="text-[9px] text-slate-400 italic">WhatsApp: +62 856-4905-9650 (byDSI Support)</p>
                 </div>
 
                 <div className="w-full border-t border-dashed border-slate-300 my-2"></div>
@@ -2077,7 +2111,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                         Rp {showInvoiceModalOrder.total_price.toLocaleString('id-ID')}
                       </span>
                     </div>
-                    <div className="text-[9px] text-slate-404">
+                    <div className="text-[9px] text-slate-400">
                       Spesifikasi: 100% Produk Autentik • Qty: {showInvoiceModalOrder.quantity} x Rp {(showInvoiceModalOrder.total_price / showInvoiceModalOrder.quantity).toLocaleString('id-ID')}
                     </div>
                   </div>
@@ -2106,7 +2140,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                   <div className="w-full border-t border-slate-200 my-2"></div>
 
-                  <div className="flex justify-between text-xs font-bold text-slate-850">
+                  <div className="flex justify-between text-xs font-bold text-slate-800">
                     <span>TOTAL BAYAR :</span>
                     <span className="text-rose-600">Rp {showInvoiceModalOrder.total_price.toLocaleString('id-ID')}</span>
                   </div>
@@ -2116,7 +2150,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
                 {/* PAYMENT STATUS MARK */}
                 <div className="text-center py-2 border border-slate-300/50 rounded-xl bg-white/60 space-y-1">
-                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS STATUS TRANSAKSI</p>
+                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS TRANSAKSI</p>
                   {showInvoiceModalOrder.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
                     <span className="text-xs font-extrabold text-amber-500 uppercase font-mono tracking-widest animate-pulse">
                       ● MENUNGGU TRANSFER
@@ -2126,7 +2160,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       ✔ LUNAS & BERHASIL DIVERIFIKASI
                     </span>
                   )}
-                  <p className="text-[8px] text-slate-404 font-light">Metode: Bank BCA Virtual / Manual (byDSI Trust)</p>
+                  <p className="text-[8px] text-slate-400 font-light">Metode: Bank BCA Virtual / Manual (byDSI Trust)</p>
                 </div>
 
                 {/* Mock Barcode Pattern */}
@@ -2134,14 +2168,14 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   <p className="font-mono text-slate-400 tracking-[-0.05em] text-xs leading-none select-none opacity-80">
                     ||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||
                   </p>
-                  <p className="text-[8px] text-slate-450 tracking-widest font-mono">
+                  <p className="text-[8px] text-slate-400 tracking-widest font-mono">
                     **{showInvoiceModalOrder.order_code}**
                   </p>
                 </div>
 
                 {/* Footer Signature Note */}
                 <div className="text-center pt-2 space-y-1">
-                  <p className="text-[8px] text-slate-404 leading-normal italic">
+                  <p className="text-[8px] text-slate-400 leading-normal italic">
                     "Semua barang yang disediakan adalah asli (100% genuine) hasil kurasi butik resmi di Munich, Jerman / USA. Dilengkapi jaminan pabean PMK."
                   </p>
                   <p className="text-[9px] font-bold text-slate-500 font-mono mt-1">
