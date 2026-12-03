@@ -45,7 +45,7 @@ import {
   getSalesStats
 } from './server-lib/db.js';
 import { triggerOrderNotifications } from './server-lib/notifications.js';
-import { SharedRateLimitStore } from './server-lib/shared-rate-limit-store.js';
+import { sendRateLimitUnavailable, SharedRateLimitStore } from './server-lib/shared-rate-limit-store.js';
 import { createContentSecurityPolicyDirectives, parseHttpsOrigins } from './server-lib/security-policy.js';
 import { createTrackingToken, hashTrackingToken, toPublicOrder, validateReceiptBuffer, verifyTrackingToken } from './server-lib/order-security.js';
 import { PAYMENT_DETAILS } from './shared/payment.js';
@@ -581,7 +581,7 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
               <span class="text-4xl">⚠️</span>
               <h1 class="text-lg font-extrabold text-slate-800 mt-4">Struk Tidak Ditemukan</h1>
               <p class="text-sm text-slate-500 mt-2">Token pelacakan tidak valid atau pesanan tidak ditemukan.</p>
-              <button onclick="window.close()" class="mt-6 px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer">Tutup Halaman</button>
+              <button type="button" data-print-action="close" class="mt-6 px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer">Tutup Halaman</button>
             </div>
           </body>
         </html>
@@ -643,10 +643,10 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
       <body class="bg-slate-50 min-h-screen py-8 px-4 flex flex-col items-center font-sans">
         
         <div class="no-print w-full max-w-sm mb-6 flex gap-2">
-          <button onclick="window.print()" class="flex-1 py-3 px-4 bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-md hover:shadow-lg active:scale-95">
+          <button type="button" data-print-action="print" class="flex-1 py-3 px-4 bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-md hover:shadow-lg active:scale-95">
             🖨️ Cetak / Simpan PDF
           </button>
-          <button onclick="window.close()" class="py-3 px-4 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer">
+          <button type="button" data-print-action="close" class="py-3 px-4 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer">
             Kembali
           </button>
         </div>
@@ -872,21 +872,44 @@ app.post(
     if (existingOrder.status !== 'Waiting for Payment') {
       return res.status(409).json({ error: 'Bukti pembayaran hanya dapat diunggah untuk pesanan yang menunggu pembayaran.' });
     }
+    if (existingOrder.payment_receipt_path) {
+      return res.status(409).json({ error: 'Bukti pembayaran untuk pesanan ini sudah diterima dan sedang menunggu verifikasi.' });
+    }
 
     const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1];
     const filePath = `receipts/${crypto.randomUUID()}.${extension}`;
     const { error: uploadError } = await supabase.storage
       .from('payment-receipts')
       .upload(filePath, buffer, { contentType: mimeType, upsert: false });
-    if (uploadError) throw new Error(`Gagal mengunggah bukti pembayaran: ${uploadError.message}`);
+    if (uploadError) {
+      const { error: cleanupError } = await supabase.storage.from('payment-receipts').remove([filePath]);
+      if (cleanupError) {
+        console.error(`[Upload Receipt] Failed to clean up possibly partial upload ${filePath}:`, cleanupError);
+      }
+      throw new Error(`Gagal mengunggah bukti pembayaran: ${uploadError.message}`);
+    }
+    const removeUnlinkedReceipt = async () => {
+      const { error } = await supabase.storage.from('payment-receipts').remove([filePath]);
+      if (error) throw new Error(`Gagal membersihkan bukti pembayaran yang tidak tertaut: ${error.message}`);
+    };
     try {
       const updatedOrder = await updateOrderPaymentReceipt(req.params.id, filePath);
       if (!updatedOrder) {
-        await supabase.storage.from('payment-receipts').remove([filePath]);
-        return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+        await removeUnlinkedReceipt();
+        return res.status(409).json({ error: 'Bukti pembayaran telah dikirim atau pesanan tidak lagi menunggu pembayaran.' });
       }
     } catch (error) {
-      await supabase.storage.from('payment-receipts').remove([filePath]);
+      let latestOrder;
+      try {
+        latestOrder = await getOrderById(req.params.id);
+      } catch (verificationError) {
+        console.error(`[Upload Receipt] Could not verify whether ${filePath} was linked; retaining the object:`, verificationError);
+        throw error;
+      }
+      if (latestOrder?.payment_receipt_path === filePath) {
+        return res.json({ success: true, payment_status: 'Menunggu verifikasi admin' });
+      }
+      await removeUnlinkedReceipt();
       throw error;
     }
 
@@ -1038,9 +1061,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {
     return next(err);
   }
-  if (err?.code === 'RATE_LIMIT_STORE_UNAVAILABLE') {
-    return res.status(503).json({ error: 'Layanan sementara tidak tersedia. Silakan coba kembali.' });
-  }
+  if (sendRateLimitUnavailable(err, res)) return;
   const status = err?.status || err?.statusCode || 500;
   return res.status(status).json({ error: err?.message || 'Terjadi kesalahan pada server.' });
 });

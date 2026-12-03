@@ -9,13 +9,15 @@ import {
 } from '../server-lib/order-security.js';
 
 test('tracking tokens are random bearer credentials verified by their hash', () => {
-  const token = createTrackingToken();
-  const tokenHash = hashTrackingToken(token);
+  const customerToken = createTrackingToken();
+  const anotherCustomerToken = createTrackingToken();
+  const tokenHash = hashTrackingToken(customerToken);
 
-  assert.notEqual(token, createTrackingToken());
-  assert.equal(verifyTrackingToken(token, tokenHash), true);
-  assert.equal(verifyTrackingToken(`${token}x`, tokenHash), false);
-  assert.equal(verifyTrackingToken(token, 'not-a-hash'), false);
+  assert.notEqual(customerToken, anotherCustomerToken);
+  assert.equal(verifyTrackingToken(customerToken, tokenHash), true);
+  assert.equal(verifyTrackingToken(anotherCustomerToken, tokenHash), false);
+  assert.equal(verifyTrackingToken(`${customerToken}x`, tokenHash), false);
+  assert.equal(verifyTrackingToken(customerToken, 'not-a-hash'), false);
 });
 
 test('public order data excludes customer and administrator fields', () => {
@@ -46,10 +48,18 @@ test('public order data excludes customer and administrator fields', () => {
 });
 
 test('receipt validation rejects MIME/signature mismatches and oversized uploads', () => {
-  const minimalJpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]);
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]);
+  const corruptPng = Buffer.from(tinyPng);
+  corruptPng[51] ^= 0xff;
 
-  assert.doesNotThrow(() => validateReceiptBuffer(minimalJpeg, 'image/jpeg'));
-  assert.throws(() => validateReceiptBuffer(minimalJpeg, 'image/png'), /Isi file tidak sesuai/);
+  assert.doesNotThrow(() => validateReceiptBuffer(tinyPng, 'image/png'));
+  assert.throws(() => validateReceiptBuffer(fakeJpeg, 'image/jpeg'), /Isi file tidak sesuai/);
+  assert.throws(() => validateReceiptBuffer(tinyPng, 'image/jpeg'), /Isi file tidak sesuai/);
+  assert.throws(() => validateReceiptBuffer(corruptPng, 'image/png'), /Isi file tidak sesuai/);
   assert.throws(
     () => validateReceiptBuffer(Buffer.alloc(4 * 1024 * 1024 + 1), 'image/jpeg'),
     /maksimal 4 MB/

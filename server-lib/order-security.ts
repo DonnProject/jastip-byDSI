@@ -3,6 +3,17 @@ import crypto from 'crypto';
 const MAX_RECEIPT_BYTES = 4 * 1024 * 1024;
 const allowedReceiptTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+function crc32(buffer: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function hasValidPngStructure(buffer: Buffer): boolean {
   if (!buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
   let offset = 8;
@@ -14,17 +25,119 @@ function hasValidPngStructure(buffer: Buffer): boolean {
     const chunkType = buffer.toString('ascii', offset + 4, offset + 8);
     const nextOffset = offset + 12 + chunkLength;
     if (nextOffset > buffer.length) return false;
+    if (buffer.readUInt32BE(offset + 8 + chunkLength) !== crc32(buffer.subarray(offset + 4, offset + 8 + chunkLength))) return false;
     if (chunkType === 'IHDR') {
-      if (hasHeader || chunkLength !== 13 || !buffer.readUInt32BE(offset + 8) || !buffer.readUInt32BE(offset + 12)) return false;
+      if (hasHeader || offset !== 8 || chunkLength !== 13 || !buffer.readUInt32BE(offset + 8) || !buffer.readUInt32BE(offset + 12)) return false;
+      const bitDepth = buffer[offset + 16];
+      const colorType = buffer[offset + 17];
+      const validDepths: Record<number, number[]> = {
+        0: [1, 2, 4, 8, 16],
+        2: [8, 16],
+        3: [1, 2, 4, 8],
+        4: [8, 16],
+        6: [8, 16]
+      };
+      if (!validDepths[colorType]?.includes(bitDepth) || buffer[offset + 18] !== 0 || buffer[offset + 19] !== 0 || buffer[offset + 20] > 1) return false;
       hasHeader = true;
     } else if (chunkType === 'IDAT') {
+      if (!hasHeader) return false;
       hasImageData = true;
     } else if (chunkType === 'IEND') {
       return chunkLength === 0 && nextOffset === buffer.length && hasHeader && hasImageData;
+    } else if (!hasHeader) {
+      return false;
     }
     offset = nextOffset;
   }
   return false;
+}
+
+function hasValidJpegStructure(buffer: Buffer): boolean {
+  if (buffer.length < 12 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return false;
+  const frameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+  let hasFrame = false;
+  let hasScan = false;
+  let offset = 2;
+
+  while (offset < buffer.length) {
+    if (buffer[offset] !== 0xff) return false;
+    while (buffer[offset] === 0xff) offset++;
+    if (offset >= buffer.length) return false;
+    const marker = buffer[offset++];
+    if (marker === 0xd9) return hasFrame && hasScan && offset === buffer.length;
+    if (marker === 0xd8 || marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) return false;
+    if (offset + 2 > buffer.length) return false;
+    const segmentLength = buffer.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > buffer.length) return false;
+
+    if (frameMarkers.has(marker)) {
+      if (segmentLength < 11) return false;
+      const height = buffer.readUInt16BE(offset + 3);
+      const width = buffer.readUInt16BE(offset + 5);
+      const components = buffer[offset + 7];
+      if (!height || !width || !components || segmentLength !== 8 + 3 * components) return false;
+      hasFrame = true;
+    }
+
+    if (marker === 0xda) {
+      const components = buffer[offset + 2];
+      if (!hasFrame || !components || segmentLength !== 6 + 2 * components) return false;
+      hasScan = true;
+      offset += segmentLength;
+      let scanBytes = 0;
+      while (offset < buffer.length) {
+        if (buffer[offset] !== 0xff) {
+          offset++;
+          scanBytes++;
+          continue;
+        }
+        const markerOffset = offset;
+        let nextMarkerOffset = offset + 1;
+        while (buffer[nextMarkerOffset] === 0xff) nextMarkerOffset++;
+        if (nextMarkerOffset >= buffer.length) return false;
+        const nextMarker = buffer[nextMarkerOffset];
+        if (nextMarker === 0x00 || (nextMarker >= 0xd0 && nextMarker <= 0xd7)) {
+          offset = nextMarkerOffset + 1;
+          scanBytes++;
+          continue;
+        }
+        if (!scanBytes) return false;
+        offset = markerOffset;
+        break;
+      }
+      if (offset >= buffer.length) return false;
+      continue;
+    }
+    offset += segmentLength;
+  }
+  return false;
+}
+
+function hasValidWebpStructure(buffer: Buffer): boolean {
+  if (buffer.length < 30 || buffer.toString('ascii', 0, 4) !== 'RIFF' ||
+      buffer.readUInt32LE(4) + 8 !== buffer.length || buffer.toString('ascii', 8, 12) !== 'WEBP') return false;
+  let offset = 12;
+  let hasImage = false;
+  while (offset + 8 <= buffer.length) {
+    const chunkType = buffer.toString('ascii', offset, offset + 4);
+    const chunkLength = buffer.readUInt32LE(offset + 4);
+    const dataOffset = offset + 8;
+    const nextOffset = dataOffset + chunkLength + (chunkLength % 2);
+    if (nextOffset > buffer.length) return false;
+    if (chunkType === 'VP8 ') {
+      if (chunkLength < 10 || buffer[dataOffset + 3] !== 0x9d || buffer[dataOffset + 4] !== 0x01 ||
+          buffer[dataOffset + 5] !== 0x2a || !((buffer.readUInt16LE(dataOffset + 6) & 0x3fff) > 0) ||
+          !((buffer.readUInt16LE(dataOffset + 8) & 0x3fff) > 0)) return false;
+      hasImage = true;
+    } else if (chunkType === 'VP8L') {
+      if (chunkLength < 5 || buffer[dataOffset] !== 0x2f) return false;
+      hasImage = true;
+    } else if (chunkType === 'VP8X' && chunkLength !== 10) {
+      return false;
+    }
+    offset = nextOffset;
+  }
+  return offset === buffer.length && hasImage;
 }
 
 export function createTrackingToken(): string {
@@ -68,15 +181,9 @@ export function validateReceiptBuffer(
     throw new Error(`Ukuran bukti pembayaran tidak valid (maksimal ${Math.floor(maxBytes / (1024 * 1024))} MB).`);
   }
 
-  const isJpeg = mimeType === 'image/jpeg' &&
-    buffer.length >= 5 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff &&
-    buffer[buffer.length - 2] === 0xff && buffer[buffer.length - 1] === 0xd9;
+  const isJpeg = mimeType === 'image/jpeg' && hasValidJpegStructure(buffer);
   const isPng = mimeType === 'image/png' && buffer.length >= 45 && hasValidPngStructure(buffer);
-  const isWebp = mimeType === 'image/webp' &&
-    buffer.length >= 20 && buffer.toString('ascii', 0, 4) === 'RIFF' &&
-    buffer.readUInt32LE(4) + 8 === buffer.length &&
-    buffer.toString('ascii', 8, 12) === 'WEBP' &&
-    ['VP8 ', 'VP8L', 'VP8X'].includes(buffer.toString('ascii', 12, 16));
+  const isWebp = mimeType === 'image/webp' && hasValidWebpStructure(buffer);
 
   if (!allowedReceiptTypes.has(mimeType) || !(isJpeg || isPng || isWebp)) {
     throw new Error('Isi file tidak sesuai dengan MIME type gambar yang diizinkan.');

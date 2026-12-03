@@ -1,10 +1,17 @@
 import crypto from 'node:crypto';
+import type { Response } from 'express';
 import type { Options, Store } from 'express-rate-limit';
 
 interface SharedRateLimitBackend {
   increment(keyHash: string, windowMs: number): Promise<{ totalHits: number; resetTime: Date }>;
   decrement(keyHash: string): Promise<void>;
   reset(keyHash: string): Promise<void>;
+}
+
+export function sendRateLimitUnavailable(error: unknown, response: Response): boolean {
+  if ((error as { code?: string } | null)?.code !== 'RATE_LIMIT_STORE_UNAVAILABLE') return false;
+  response.status(503).json({ error: 'Layanan sementara tidak tersedia. Silakan coba kembali.' });
+  return true;
 }
 
 const databaseBackend: SharedRateLimitBackend = {
