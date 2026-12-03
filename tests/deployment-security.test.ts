@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import express from 'express';
+import rateLimit from 'express-rate-limit';
 import test from 'node:test';
-import { SharedRateLimitStore } from '../server-lib/shared-rate-limit-store.js';
+import { sendRateLimitUnavailable, SharedRateLimitStore } from '../server-lib/shared-rate-limit-store.js';
 import {
   createContentSecurityPolicyDirectives,
   parseHttpsOrigins
@@ -10,10 +13,18 @@ import {
 test('Firestore rules deny all direct client access', async () => {
   const rules = await readFile(new URL('../firestore.rules', import.meta.url), 'utf8');
   const schema = await readFile(new URL('../supabase_schema.sql', import.meta.url), 'utf8');
+  const database = await readFile(new URL('../server-lib/db.ts', import.meta.url), 'utf8');
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
 
   assert.match(rules, /allow\s+read,\s*write:\s*if\s+false\s*;/);
   assert.doesNotMatch(rules, /allow\s+read,\s*write:\s*if\s+true\s*;/);
   assert.match(schema, /CREATE POLICY "Deny client access to payment receipts"[\s\S]*?AS RESTRICTIVE[\s\S]*?bucket_id <> 'payment-receipts'/);
+  assert.match(database, /firebase-admin\/app/);
+  assert.match(database, /FIREBASE_SERVICE_ACCOUNT/);
+  assert.match(database, /does not match the Firebase service-account project_id/);
+  assert.match(database, /if \(!db\) \{\s*throw new Error\('No persistent database is configured/);
+  assert.doesNotMatch(database, /from ['"]firebase\/firestore['"]/);
+  assert.match(readme, /Firebase Console/);
 });
 
 test('production CSP avoids wildcard sources and only opts into AI Studio framing', () => {
@@ -23,21 +34,49 @@ test('production CSP avoids wildcard sources and only opts into AI Studio framin
   for (const sources of Object.values(productionPolicy)) {
     assert.equal(sources.includes('*'), false);
   }
-  assert.deepEqual(productionPolicy.scriptSrc, ["'self'"]);
+  assert.deepEqual(productionPolicy.scriptSrc, ["'self'", 'https://cdn.tailwindcss.com']);
+  assert.ok(productionPolicy.styleSrc.includes("'unsafe-inline'"));
+  assert.deepEqual(productionPolicy.styleSrcAttr, ["'unsafe-inline'"]);
   assert.deepEqual(productionPolicy.frameAncestors, ["'self'"]);
   assert.deepEqual(previewPolicy.frameAncestors, ["'self'", 'https://aistudio.google.com']);
   assert.ok(previewPolicy.imgSrc.includes('https://cdn.example.test'));
   assert.throws(() => parseHttpsOrigins('http://insecure.example.test'), /HTTPS origins only/);
 });
 
-test('rate-limit store instances share counters without storing raw client keys', async () => {
+test('print receipt scripts use CSP-compatible external actions', async () => {
+  const server = await readFile(new URL('../server.ts', import.meta.url), 'utf8');
+  const printScript = await readFile(new URL('../public/print.js', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(server, /on(?:click|load)=/i);
+  assert.match(server, /<script src="https:\/\/cdn\.tailwindcss\.com"><\/script>/);
+  assert.match(server, /data-print-action="print"/);
+  assert.match(printScript, /data-print-action/);
+});
+
+test('receipt access requires a customer tracking token or authenticated admin', async () => {
+  const server = await readFile(new URL('../server.ts', import.meta.url), 'utf8');
+  const uploadRouteStart = server.indexOf("app.post(\n  '/api/orders/:id/receipt'");
+  const adminReceiptRouteStart = server.indexOf("app.get('/api/orders/:id/receipt'");
+  assert.ok(uploadRouteStart >= 0 && adminReceiptRouteStart > uploadRouteStart);
+  const uploadRoute = server.slice(uploadRouteStart, adminReceiptRouteStart);
+
+  assert.match(uploadRoute, /req\.header\('X-Tracking-Token'\)/);
+  assert.match(uploadRoute, /getOrderById\(req\.params\.id\)/);
+  assert.match(uploadRoute, /verifyTrackingToken\(tracking_token, existingOrder\.tracking_token_hash\)/);
+  assert.ok(uploadRoute.indexOf('verifyTrackingToken(') < uploadRoute.indexOf('.upload(filePath'));
+  assert.match(server.slice(adminReceiptRouteStart), /authenticateAdmin/);
+});
+
+test('rate-limit store counters are shared, concurrent, resettable, and expire', async () => {
   const counters = new Map<string, { hits: number; resetTime: Date }>();
+  let now = Date.now();
   const backend = {
     async increment(keyHash: string, windowMs: number) {
       const current = counters.get(keyHash);
-      const counter = current && current.resetTime > new Date()
+      const currentTime = new Date(now);
+      const counter = current && current.resetTime > currentTime
         ? { hits: current.hits + 1, resetTime: current.resetTime }
-        : { hits: 1, resetTime: new Date(Date.now() + windowMs) };
+        : { hits: 1, resetTime: new Date(now + windowMs) };
       counters.set(keyHash, counter);
       return { totalHits: counter.hits, resetTime: counter.resetTime };
     },
@@ -55,4 +94,47 @@ test('rate-limit store instances share counters without storing raw client keys'
   assert.equal((await instanceA.increment('203.0.113.12')).totalHits, 1);
   assert.equal((await instanceB.increment('203.0.113.12')).totalHits, 2);
   assert.equal([...counters.keys()].some((key) => key.includes('203.0.113.12')), false);
+
+  const concurrentHits = await Promise.all(
+    Array.from({ length: 20 }, () => instanceA.increment('203.0.113.12'))
+  );
+  assert.deepEqual(concurrentHits.map(({ totalHits }) => totalHits).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 3));
+
+  now += 15 * 60 * 1000;
+  assert.equal((await instanceA.increment('203.0.113.12')).totalHits, 1);
+  await instanceB.resetKey('203.0.113.12');
+  assert.equal((await instanceA.increment('203.0.113.12')).totalHits, 1);
+});
+
+test('rate-limit storage failures return HTTP 503 instead of passing through', async () => {
+  const app = express();
+  const store = new SharedRateLimitStore('unavailable', {
+    async increment() { throw new Error('database unavailable'); },
+    async decrement() {},
+    async reset() {}
+  });
+  app.use(rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    store,
+    passOnStoreError: false
+  }));
+  app.get('/tracked-order', (_request, response) => response.json({ ok: true }));
+  app.use((error: unknown, _request: express.Request, response: express.Response, next: express.NextFunction) => {
+    if (!sendRateLimitUnavailable(error, response)) next(error);
+  });
+
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/tracked-order`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Layanan sementara tidak tersedia. Silakan coba kembali.' });
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
 });

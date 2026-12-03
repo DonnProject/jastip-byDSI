@@ -95,7 +95,11 @@ try {
 
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT;
   const serviceAccount = serviceAccountJson ? JSON.parse(serviceAccountJson) : null;
-  const projectId = process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId || serviceAccount?.project_id;
+  const configuredProjectId = process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId;
+  if (serviceAccount?.project_id && configuredProjectId && serviceAccount.project_id !== configuredProjectId) {
+    throw new Error('FIREBASE_PROJECT_ID does not match the Firebase service-account project_id.');
+  }
+  const projectId = configuredProjectId || serviceAccount?.project_id;
   if (!supabaseConfigured && projectId && !projectId.includes('placeholder')) {
     const existingApp = getApps().find((firebaseApp) => firebaseApp.name === 'jastip-server');
     const firebaseApp = existingApp || initializeApp({
@@ -1117,6 +1121,7 @@ export async function updateOrderPaymentReceipt(id: string, paymentReceiptPath: 
       .eq('id', id)
       .eq('is_deleted', false)
       .eq('status', 'Waiting for Payment')
+      .is('payment_receipt_path', null)
       .select('id')
       .maybeSingle();
     if (error) throw new Error(`Supabase receipt reference update failed: ${error.message}`);
@@ -1124,10 +1129,17 @@ export async function updateOrderPaymentReceipt(id: string, paymentReceiptPath: 
   }
   if (db) {
     const docRef = doc(db, 'orders', id);
-    const orderSnapshot = await getDoc(docRef);
-    if (!orderSnapshot.exists() || orderSnapshot.data().is_deleted || orderSnapshot.data().status !== 'Waiting for Payment') return null;
-    await setDoc(docRef, { payment_receipt_path: paymentReceiptPath }, { merge: true });
-    return { id };
+    return runTransaction(db, async (transaction) => {
+      const orderSnapshot = await transaction.get(docRef);
+      if (
+        !orderSnapshot.exists() ||
+        orderSnapshot.data().is_deleted ||
+        orderSnapshot.data().status !== 'Waiting for Payment' ||
+        orderSnapshot.data().payment_receipt_path
+      ) return null;
+      transaction.update(docRef, { payment_receipt_path: paymentReceiptPath });
+      return { id };
+    });
   }
   throw new Error('No persistent database is configured for payment receipt updates.');
 }

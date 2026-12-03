@@ -18,7 +18,7 @@ export function createContentSecurityPolicyDirectives(
 ) {
   return {
     defaultSrc: ["'self'"],
-    scriptSrc: ["'self'"],
+    scriptSrc: ["'self'", 'https://cdn.tailwindcss.com'],
     styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
     styleSrcAttr: ["'unsafe-inline'"],
     fontSrc: ["'self'", 'https://fonts.gstatic.com'],
