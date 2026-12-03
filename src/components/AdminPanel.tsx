@@ -1090,7 +1090,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                             ? 'Supabase Cloud Aktif' 
                             : dbStatus.isFirebaseEnabled 
                               ? 'Google Firestore Aktif' 
-                              : 'Mode Simulator In-Memory')
+                              : 'Database Tidak Tersedia')
                         : 'Mendapatkan status...'}
                     </span>
                   </div>
@@ -1102,7 +1102,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       Ketika pertama kali meluncurkan web jastip yang sudah dideploy ke server produksi (seperti Cloud Run, Vercel, dll.), basis data cloud mungkin dalam kondisi kosong atau berisi data lama.
                     </p>
                     <p>
-                      Tombol <strong>Paksa Sinkronisasi Catalog</strong> di sebelah kanan memungkinkan Anda untuk menghapus seluruh data sisa ulasan, transaksi, catalog produk lama, lalu mengunggah kembali secara utuh katalog default jastip murni (seperti Stanley, Limited Edition) dari kode AI Studio agar tampilan web deploy sinkron 100% dan bebas error JSON parsing.
+                      Sinkronisasi katalog hanya menambahkan katalog default bila database belum memiliki produk. Data pesanan, ulasan, dan akun admin yang sudah ada tidak dihapus atau diganti.
                     </p>
                   </div>
 
@@ -1110,7 +1110,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <div>
                       <h5 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Aksi Penyelarasan Sistem</h5>
                       <p className="text-[11px] text-slate-500 leading-normal font-light">
-                        Mengatur ulang basis data dan mengisi ulang dengan data katalog produk murni default dari server AI Studio.
+                        Menambahkan katalog awal hanya bila katalog database masih kosong; tidak mereset data yang ada.
                       </p>
                     </div>
 

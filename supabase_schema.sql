@@ -163,6 +163,13 @@ BEGIN
   END LOOP;
 END $$;
 
+DROP POLICY IF EXISTS "Deny client access to payment receipts" ON storage.objects;
+CREATE POLICY "Deny client access to payment receipts"
+ON storage.objects AS RESTRICTIVE
+FOR ALL TO anon, authenticated
+USING (bucket_id <> 'payment-receipts')
+WITH CHECK (bucket_id <> 'payment-receipts');
+
 -- Safe migration for existing order codes and atomic stock/order creation.
 CREATE SEQUENCE IF NOT EXISTS public.orders_order_code_seq;
 SELECT setval(
@@ -284,4 +291,70 @@ REVOKE ALL ON FUNCTION public.admin_update_order_status(TEXT, TEXT, TEXT, TEXT, 
 GRANT EXECUTE ON FUNCTION public.create_order_atomic(TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.admin_update_order_status(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
 
+CREATE TABLE IF NOT EXISTS public.rate_limit_buckets (
+  key_hash TEXT PRIMARY KEY,
+  hits BIGINT NOT NULL CHECK (hits >= 0),
+  reset_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE public.rate_limit_buckets ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.rate_limit_buckets FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.rate_limit_buckets TO service_role;
+
+CREATE OR REPLACE FUNCTION public.increment_rate_limit(p_key_hash TEXT, p_window_ms INTEGER)
+RETURNS TABLE(total_hits BIGINT, reset_at TIMESTAMPTZ)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  now_at TIMESTAMPTZ := clock_timestamp();
+BEGIN
+  IF p_window_ms < 1 OR p_window_ms > 86400000 OR p_key_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'Invalid rate-limit key or window.';
+  END IF;
+
+  INSERT INTO public.rate_limit_buckets AS bucket (key_hash, hits, reset_at)
+  VALUES (p_key_hash, 1, now_at + (p_window_ms * interval '1 millisecond'))
+  ON CONFLICT (key_hash) DO UPDATE
+  SET hits = CASE WHEN bucket.reset_at <= now_at THEN 1 ELSE bucket.hits + 1 END,
+      reset_at = CASE
+        WHEN bucket.reset_at <= now_at THEN now_at + (p_window_ms * interval '1 millisecond')
+        ELSE bucket.reset_at
+      END
+  RETURNING bucket.hits, bucket.reset_at INTO total_hits, reset_at;
+
+  RETURN NEXT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.decrement_rate_limit(p_key_hash TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  DELETE FROM public.rate_limit_buckets
+  WHERE key_hash = p_key_hash AND hits <= 1;
+  UPDATE public.rate_limit_buckets
+  SET hits = hits - 1
+  WHERE key_hash = p_key_hash AND hits > 1;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.reset_rate_limit(p_key_hash TEXT)
+RETURNS VOID
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  DELETE FROM public.rate_limit_buckets WHERE key_hash = p_key_hash;
+$$;
+
+REVOKE ALL ON FUNCTION public.increment_rate_limit(TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.decrement_rate_limit(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.reset_rate_limit(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.increment_rate_limit(TEXT, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.decrement_rate_limit(TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reset_rate_limit(TEXT) TO service_role;
 

@@ -8,21 +8,8 @@ import { readFileSync, existsSync } from 'fs';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { initializeApp } from 'firebase/app';
-import { 
-  initializeFirestore, 
-  collection, 
-  doc, 
-  getDoc, 
-  getDocs, 
-  setDoc, 
-  deleteDoc, 
-  query, 
-  where, 
-  orderBy,
-  limit,
-  runTransaction
-} from 'firebase/firestore';
+import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 // Load environmental configuration (.env file)
 dotenv.config();
@@ -74,12 +61,12 @@ if (hasSupabaseConfig) {
   }
 }
 
-// 2. Initialize Firebase Firestore from config file (primarily for AI Studio preview)
-let db: any = null;
+// Server-side Admin SDK access bypasses Firestore rules; never use the public client SDK here.
+let db: Firestore | null = null;
 export let isFirebaseEnabled = false;
 
 try {
-  let firebaseConfig: any = null;
+  let firebaseConfig: Record<string, any> | null = null;
   const configPath = join(process.cwd(), 'firebase-applet-config.json');
 
   if (existsSync(configPath)) {
@@ -106,28 +93,49 @@ try {
     }
   }
 
-  if (firebaseConfig && firebaseConfig.projectId && !firebaseConfig.projectId.includes('placeholder')) {
-    const app = initializeApp(firebaseConfig);
-    const dbId = firebaseConfig.firestoreDatabaseId || firebaseConfig.databaseId || process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID;
-    if (dbId && dbId !== '(default)' && dbId.trim() !== '') {
-      db = initializeFirestore(app, {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true
-      }, dbId);
-    } else {
-      db = initializeFirestore(app, {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true
-      });
-    }
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT;
+  const serviceAccount = serviceAccountJson ? JSON.parse(serviceAccountJson) : null;
+  const projectId = process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId || serviceAccount?.project_id;
+  if (!supabaseConfigured && projectId && !projectId.includes('placeholder')) {
+    const existingApp = getApps().find((firebaseApp) => firebaseApp.name === 'jastip-server');
+    const firebaseApp = existingApp || initializeApp({
+      projectId: serviceAccount?.project_id || projectId,
+      credential: serviceAccount ? cert(serviceAccount) : applicationDefault()
+    }, 'jastip-server');
+    const dbId = firebaseConfig?.firestoreDatabaseId || firebaseConfig?.databaseId || process.env.FIREBASE_DATABASE_ID;
+    db = dbId && dbId !== '(default)' && dbId.trim() !== ''
+      ? getFirestore(firebaseApp, dbId)
+      : getFirestore(firebaseApp);
+    db.settings({ ignoreUndefinedProperties: true });
     isFirebaseEnabled = true;
-    console.log('[DSI Database] Firebase Firestore Cloud Live activated! ☁️🔥 Database ID:', dbId || '(default)');
+    console.log('[DSI Database] Firebase Admin Firestore activated. Database ID:', dbId || '(default)');
+  } else if (supabaseConfigured) {
+    console.log('[DSI Database] Firebase fallback disabled because Supabase is configured as the primary database.');
   } else {
     console.warn('[DSI Database] No valid Firebase configuration found (neither firebase-applet-config.json nor environment variables present).');
   }
 } catch (err: any) {
-  console.error('[DSI Database] Error initializing Firebase Firestore:', err.message || err);
+  db = null;
+  isFirebaseEnabled = false;
+  console.error('[DSI Database] Firebase Admin initialization failed:', err.message || err);
 }
+
+type FirestoreConstraint = (query: any) => any;
+const collection = (firestore: Firestore, name: string) => firestore.collection(name);
+const doc = (firestore: Firestore, collectionName: string, id: string) => firestore.collection(collectionName).doc(id);
+const getDoc = (reference: any): Promise<any> => reference.get();
+const getDocs = (reference: any): Promise<any> => reference.get();
+const setDoc = (reference: any, data: any, options?: any): Promise<any> => reference.set(data, options);
+const deleteDoc = (reference: any): Promise<any> => reference.delete();
+const where = (field: string, operator: any, value: any): FirestoreConstraint =>
+  (target) => target.where(field, operator, value);
+const orderBy = (field: string, direction?: 'asc' | 'desc'): FirestoreConstraint =>
+  (target) => target.orderBy(field, direction);
+const limit = (count: number): FirestoreConstraint => (target) => target.limit(count);
+const query = (reference: any, ...constraints: FirestoreConstraint[]) =>
+  constraints.reduce((target, constraint) => constraint(target), reference);
+const runTransaction = <T>(firestore: Firestore, action: (transaction: any) => Promise<T>) =>
+  firestore.runTransaction(action);
 
 // Supabase is authoritative whenever configured; Firebase is only used when Supabase is not configured.
 export const fallbackToSqlite = false;
@@ -142,6 +150,70 @@ function assertPersistentDatabase(): void {
   if (!db) {
     throw new Error('No persistent database is configured; the operation was not accepted.');
   }
+}
+
+export async function incrementSharedRateLimit(keyHash: string, windowMs: number): Promise<{ totalHits: number; resetTime: Date }> {
+  assertPersistentDatabase();
+  if (isSupabaseEnabled && supabase) {
+    const { data, error } = await supabase.rpc('increment_rate_limit', {
+      p_key_hash: keyHash,
+      p_window_ms: windowMs
+    });
+    if (error) throw new Error(`Supabase shared rate limit failed: ${error.message}`);
+    const result = Array.isArray(data) ? data[0] : data;
+    if (!result) throw new Error('Supabase shared rate limit returned no counter.');
+    return { totalHits: Number(result.total_hits), resetTime: new Date(result.reset_at) };
+  }
+  if (db) {
+    const ref = db.collection('rate_limit_buckets').doc(keyHash);
+    return db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const now = new Date();
+      const existing = snapshot.data();
+      const currentResetTime = existing?.reset_at?.toDate?.() || existing?.reset_at;
+      const expired = !currentResetTime || new Date(currentResetTime).getTime() <= now.getTime();
+      const totalHits = expired ? 1 : Number(existing.hits) + 1;
+      const resetTime = expired ? new Date(now.getTime() + windowMs) : new Date(currentResetTime);
+      transaction.set(ref, { hits: totalHits, reset_at: resetTime });
+      return { totalHits, resetTime };
+    });
+  }
+  throw new Error('No persistent database is configured for shared rate limiting.');
+}
+
+export async function decrementSharedRateLimit(keyHash: string): Promise<void> {
+  assertPersistentDatabase();
+  if (isSupabaseEnabled && supabase) {
+    const { error } = await supabase.rpc('decrement_rate_limit', { p_key_hash: keyHash });
+    if (error) throw new Error(`Supabase shared rate limit decrement failed: ${error.message}`);
+    return;
+  }
+  if (db) {
+    const ref = db.collection('rate_limit_buckets').doc(keyHash);
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) return;
+      const nextHits = Math.max(0, Number(snapshot.data()?.hits || 0) - 1);
+      if (nextHits === 0) transaction.delete(ref);
+      else transaction.update(ref, { hits: nextHits });
+    });
+    return;
+  }
+  throw new Error('No persistent database is configured for shared rate limiting.');
+}
+
+export async function resetSharedRateLimit(keyHash: string): Promise<void> {
+  assertPersistentDatabase();
+  if (isSupabaseEnabled && supabase) {
+    const { error } = await supabase.rpc('reset_rate_limit', { p_key_hash: keyHash });
+    if (error) throw new Error(`Supabase shared rate limit reset failed: ${error.message}`);
+    return;
+  }
+  if (db) {
+    await db.collection('rate_limit_buckets').doc(keyHash).delete();
+    return;
+  }
+  throw new Error('No persistent database is configured for shared rate limiting.');
 }
 
 // Legacy in-memory fixtures are not used when persistent storage is unavailable.
@@ -669,42 +741,59 @@ export async function createOrder(o: {
   if (db) {
     try {
       const id = crypto.randomUUID();
-      const orderCode = `BYDSI-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
       const orderRef = doc(db, 'orders', id);
       const productRef = doc(db, 'products', o.product_id);
       const historyRef = doc(db, 'tracking_history', crypto.randomUUID());
-      let createdOrder: any;
-      await runTransaction(db, async (transaction) => {
-        const productSnapshot = await transaction.get(productRef);
-        if (!productSnapshot.exists()) throw new Error('Produk tidak ditemukan.');
-        const product = productSnapshot.data() as any;
-        if (product.stock < o.quantity) throw new Error('Stok produk tidak mencukupi.');
-        createdOrder = {
-          id,
-          order_code: orderCode,
-          customer_name: o.customer_name,
-          whatsapp: o.whatsapp,
-          customer_email: o.customer_email || '',
-          product: product.name,
-          quantity: o.quantity,
-          notes: o.notes,
-          total_price: Number(product.price) * o.quantity,
-          status: initialStatus,
-          created_at: o.created_at,
-          tracking_token_hash: o.tracking_token_hash,
-          payment_receipt_path: null,
-          is_deleted: false
-        };
-        transaction.update(productRef, { stock: product.stock - o.quantity });
-        transaction.set(orderRef, createdOrder);
-        transaction.set(historyRef, {
-          id: historyRef.id,
-          order_id: id,
-          status: initialStatus,
-          updated_at: o.created_at
-        });
-      });
-      return createdOrder;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const orderCode = `BYDSI-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+        const orderCodeRef = doc(db, 'order_code_reservations', orderCode);
+        let createdOrder: any;
+        try {
+          await runTransaction(db, async (transaction) => {
+            const [productSnapshot, reservationSnapshot, matchingOrders] = await Promise.all([
+              transaction.get(productRef),
+              transaction.get(orderCodeRef),
+              transaction.get(query(collection(db!, 'orders'), where('order_code', '==', orderCode)))
+            ]);
+            if (reservationSnapshot.exists || !matchingOrders.empty) {
+              throw new Error('ORDER_CODE_COLLISION');
+            }
+            if (!productSnapshot.exists()) throw new Error('Produk tidak ditemukan.');
+            const product = productSnapshot.data() as any;
+            if (product.stock < o.quantity) throw new Error('Stok produk tidak mencukupi.');
+            createdOrder = {
+              id,
+              order_code: orderCode,
+              customer_name: o.customer_name,
+              whatsapp: o.whatsapp,
+              customer_email: o.customer_email || '',
+              product: product.name,
+              quantity: o.quantity,
+              notes: o.notes,
+              total_price: Number(product.price) * o.quantity,
+              status: initialStatus,
+              created_at: o.created_at,
+              tracking_token_hash: o.tracking_token_hash,
+              payment_receipt_path: null,
+              is_deleted: false
+            };
+            transaction.update(productRef, { stock: product.stock - o.quantity });
+            transaction.set(orderCodeRef, { order_id: id, order_code: orderCode, created_at: o.created_at });
+            transaction.set(orderRef, createdOrder);
+            transaction.set(historyRef, {
+              id: historyRef.id,
+              order_id: id,
+              status: initialStatus,
+              updated_at: o.created_at
+            });
+          });
+          return createdOrder;
+        } catch (err: any) {
+          if (err?.message === 'ORDER_CODE_COLLISION') continue;
+          throw err;
+        }
+      }
+      throw new Error('Could not reserve a unique order code after several attempts.');
     } catch (err: any) {
       throw new Error(`Firebase could not save the order transaction: ${err.message || err}`);
     }

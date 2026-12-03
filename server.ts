@@ -45,6 +45,8 @@ import {
   getSalesStats
 } from './server-lib/db.js';
 import { triggerOrderNotifications } from './server-lib/notifications.js';
+import { SharedRateLimitStore } from './server-lib/shared-rate-limit-store.js';
+import { createContentSecurityPolicyDirectives, parseHttpsOrigins } from './server-lib/security-policy.js';
 import { createTrackingToken, hashTrackingToken, toPublicOrder, validateReceiptBuffer, verifyTrackingToken } from './server-lib/order-security.js';
 import { PAYMENT_DETAILS } from './shared/payment.js';
 
@@ -72,18 +74,21 @@ process.on('uncaughtException', (error) => {
   console.error('[DSI Server - Process Guard] Intercepted uncaught exception to prevent server crash:', error);
 });
 
-// 1. Helmet for secure headers (CSP, frameAncestors enabled for iframe preview compatibility)
+// 1. Helmet with restrictive defaults; preview framing is enabled only by explicit opt-in.
+const aiStudioPreview = process.env.AI_STUDIO_PREVIEW === 'true';
+const supabaseImageOrigin = process.env.SUPABASE_URL
+  ? new URL(process.env.SUPABASE_URL.trim()).origin
+  : '';
 app.use(helmet({
+  frameguard: aiStudioPreview ? false : { action: 'sameorigin' },
   contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'", "*"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-      fontSrc: ["'self'", "https://fonts.gstatic.com"],
-      imgSrc: ["'self'", "data:", "*"],
-      connectSrc: ["'self'", "*"],
-      frameAncestors: ["*"], // MUST permit embedding in AI Studio preview iframe!
-    }
+    directives: createContentSecurityPolicyDirectives(
+      aiStudioPreview,
+      parseHttpsOrigins([
+        process.env.CSP_IMAGE_ORIGINS || '',
+        supabaseImageOrigin
+      ].filter(Boolean).join(','))
+    )
   },
   crossOriginEmbedderPolicy: false,
 }));
@@ -177,6 +182,8 @@ const trackingRateLimiter = rateLimit({
   limit: 30,
   standardHeaders: true,
   legacyHeaders: false,
+  store: new SharedRateLimitStore('order-tracking'),
+  passOnStoreError: false,
   message: { error: 'Terlalu banyak permintaan pelacakan. Coba lagi beberapa saat.' }
 });
 
@@ -185,6 +192,8 @@ const receiptUploadRateLimiter = rateLimit({
   limit: 5,
   standardHeaders: true,
   legacyHeaders: false,
+  store: new SharedRateLimitStore('receipt-upload'),
+  passOnStoreError: false,
   message: { error: 'Terlalu banyak unggahan bukti pembayaran. Coba lagi dalam 15 menit.' }
 });
 
@@ -275,6 +284,8 @@ const loginRateLimiter = rateLimit({
   message: { error: 'Terlalu banyak percobaan masuk dari alamat IP ini. Silakan coba lagi dalam 15 menit.' },
   standardHeaders: true,
   legacyHeaders: false,
+  store: new SharedRateLimitStore('admin-login'),
+  passOnStoreError: false,
   validate: { trustProxy: false, xForwardedForHeader: false }
 });
 
@@ -771,15 +782,7 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
           Gunakan pintasan browser <kbd class="px-1.5 py-0.5 bg-slate-200 rounded text-[9px] font-bold">Ctrl + P</kbd> atau tombol di atas untuk mencetak langsung.
         </p>
 
-        <!-- Auto invocation script -->
-        <script>
-          window.onload = function() {
-            // Wait slightly for fonts and rendering to build beautifully
-            setTimeout(function() {
-              window.print();
-            }, 600);
-          }
-        </script>
+        <script src="/print.js"></script>
       </body>
       </html>
     `);
@@ -1034,6 +1037,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   console.error('[DSI Server - Express Error]', err?.message || err);
   if (res.headersSent) {
     return next(err);
+  }
+  if (err?.code === 'RATE_LIMIT_STORE_UNAVAILABLE') {
+    return res.status(503).json({ error: 'Layanan sementara tidak tersedia. Silakan coba kembali.' });
   }
   const status = err?.status || err?.statusCode || 500;
   return res.status(status).json({ error: err?.message || 'Terjadi kesalahan pada server.' });

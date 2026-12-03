@@ -577,7 +577,7 @@ export default function App() {
                             ? 'Supabase Aktif' 
                             : dbStatus.isFirebaseEnabled 
                               ? 'Cloud Firestore Aktif' 
-                              : 'Simulator Aktif'}
+                              : 'Database Tidak Tersedia'}
                         </span>
                       </div>
                       
@@ -590,7 +590,7 @@ export default function App() {
                             <strong>Solusi:</strong> Silakan masuk ke dashboard Supabase Anda, buka menu <strong>SQL Editor</strong>, salin seluruh isi file <code className="bg-amber-100/55 px-1 py-0.5 rounded text-amber-900 font-mono text-[9px]">supabase_schema.sql</code>, tempel (paste) di sana, lalu klik tombol <strong>Run</strong>.
                           </p>
                           <p className="mt-2 text-[10px] text-slate-400">
-                            *Sistem saat ini dialihkan secara otomatis ke Google Cloud Firestore agar data pesanan Anda tetap aman dan tersimpan permanen.
+                            *Supabase tetap menjadi database utama. Jika tidak tersedia, transaksi akan ditolak dan data tidak dialihkan ke database lain.
                           </p>
                         </div>
                       ) : dbStatus.isFirebaseEnabled ? (
@@ -610,10 +610,10 @@ export default function App() {
                       ) : !dbStatus.isSupabaseEnabled ? (
                         <div className="space-y-1 text-slate-400 leading-relaxed font-light">
                           <p>
-                            Sistem sedang berjalan dalam <strong>Mode Simulator In-Memory</strong> yang aman.
+                            Tidak ada database permanen yang terkonfigurasi. Sistem tidak dapat menerima transaksi sampai koneksi database disiapkan.
                           </p>
                           <p className="text-[10px] mt-1.5">
-                            Data akan di-reset setiap kali server dimulai ulang. Untuk mengaktifkan mode cloud permanen, hubungkan kredensial Supabase Anda di platform hosting / Cloud Run Anda.
+                            Periksa konfigurasi kredensial Supabase atau Firebase Admin di server. Transaksi tidak akan diterima sampai database permanen tersedia.
                           </p>
                         </div>
                       ) : (
