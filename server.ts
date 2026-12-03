@@ -15,7 +15,6 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { 
-  hashPassword, 
   getAdminByUsername, 
   updateAdminPasswordHash,
   getProducts, 
@@ -23,17 +22,14 @@ import {
   createProduct, 
   updateProduct, 
   deleteProduct,
-  getLatestOrderCode,
   createOrder,
-  decrementProductStock,
-  createTrackingHistory,
   getAllOrders,
-  getOrderByCode,
+  getOrderByTrackingToken,
   getOrderById,
   getTrackingHistoryForOrder,
   updateOrderStatus,
-  countTrackingHistory,
   updateOrderPaymentReceipt,
+  setOrderTrackingTokenHash,
   deleteOrder,
   restoreOrder,
   deleteOrderPermanently,
@@ -49,6 +45,8 @@ import {
   getSalesStats
 } from './server-lib/db.js';
 import { triggerOrderNotifications } from './server-lib/notifications.js';
+import { createTrackingToken, hashTrackingToken, toPublicOrder, validateReceiptBuffer, verifyTrackingToken } from './server-lib/order-security.js';
+import { PAYMENT_DETAILS } from './shared/payment.js';
 
 // Fail-fast validation of JWT_SECRET in production/Vercel; generate ephemeral random secret in dev if unset
 const resolvedJwtSecret = (process.env.JWT_SECRET || '').trim();
@@ -107,9 +105,7 @@ app.use(cors((req, callback) => {
   const isSameHost = Boolean(origin && host && (origin === `https://${host}` || origin === `http://${host}`));
   const isAllowed = !origin ||
     isSameHost ||
-    allowedOrigins.includes(origin) ||
-    origin.endsWith('.run.app') ||
-    origin.endsWith('.vercel.app');
+    allowedOrigins.includes(origin);
 
   callback(null, {
     origin: isAllowed,
@@ -118,8 +114,8 @@ app.use(cors((req, callback) => {
 }));
 
 app.use(cookieParser());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json({ limit: '8mb' }));
+app.use(express.urlencoded({ limit: '8mb', extended: true }));
 
 export { app };
 
@@ -176,6 +172,22 @@ const OrderSchema = z.object({
   notes: z.string().trim().max(1000).optional().default(''),
 });
 
+const trackingRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak permintaan pelacakan. Coba lagi beberapa saat.' }
+});
+
+const receiptUploadRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak unggahan bukti pembayaran. Coba lagi dalam 15 menit.' }
+});
+
 const TestimonialSchema = z.object({
   customer_name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100),
   review: z.string().trim().min(5, 'Ulasan minimal 5 karakter').max(1000),
@@ -207,7 +219,7 @@ const OrderStatusSchema = z.object({
 });
 
 const ReceiptSchema = z.object({
-  payment_receipt: z.string().trim().min(20, 'Format bukti transfer (Base64 atau link gambar) tidak valid atau kosong.')
+  tracking_token: z.string().trim().regex(/^[A-Za-z0-9_-]{40,64}$/)
 });
 
 app.get('/api/db-status', (req: Request, res: Response) => {
@@ -301,18 +313,6 @@ app.post('/api/admin/login', loginRateLimiter, async (req: Request, res: Respons
         isPasswordValid = true;
         isLegacyMatch = true;
         console.log('[DSI Server] Legacy PBKDF2-SHA512 match detected.');
-      }
-    }
-
-    // 2. Legacy Fallback check 2: Static SHA-256 legacy check for '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e'
-    if (!isPasswordValid) {
-      if (
-        user.password_hash === '0d5c0702df8f9f83659cf719ca3382711693dfbf15e12ec6800d11059f33bf4e' &&
-        password === 'JastipDesiRistanti123'
-      ) {
-        isPasswordValid = true;
-        isLegacyMatch = true;
-        console.log('[DSI Server] Legacy SHA256 match detected.');
       }
     }
 
@@ -460,6 +460,7 @@ app.delete('/api/products/:id', authenticateAdmin, async (req: Request, res: Res
    ========================================================================== */
 
 app.post('/api/orders', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const parsed = OrderSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0].message });
@@ -467,68 +468,41 @@ app.post('/api/orders', async (req: Request, res: Response) => {
   const { customer_name, whatsapp, customer_email, product_id, quantity, notes } = parsed.data;
 
   try {
-    // Check product exists and has stock
-    const product = await getProductById(product_id);
-    if (!product) {
-      return res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan.' });
-    }
-
-    if (product.stock < quantity) {
-      return res.status(400).json({ error: `Stok produk tidak mencukupi. Hanya tersisa ${product.stock} unit.` });
-    }
-
-    // Begin state changes
-    const total_price = product.price * quantity;
-    const order_id = 'order-' + Date.now();
-    
-    // Gen Order Code (e.g. BYDSI-0002)
-    const lastOrderCode = await getLatestOrderCode();
-    let nextNum = 1;
-    if (lastOrderCode) {
-      const match = lastOrderCode.match(/BYDSI-(\d+)/);
-      if (match) {
-        nextNum = parseInt(match[1], 10) + 1;
-      }
-    }
-    const order_code = `BYDSI-${String(nextNum).padStart(4, '0')}`;
+    const trackingToken = createTrackingToken();
     const timestamp = new Date().toISOString();
-    const initialStatus = 'Waiting for Payment';
-
-    // Insert Order
-    await createOrder({
-      id: order_id,
-      order_code,
+    const createdOrder = await createOrder({
       customer_name,
       whatsapp,
       customer_email,
-      product: product.name,
+      product_id,
       quantity,
       notes: notes || '',
-      total_price,
-      status: initialStatus,
+      tracking_token_hash: hashTrackingToken(trackingToken),
       created_at: timestamp
     });
-
-    // Decrement stock
-    await decrementProductStock(product_id, quantity);
-
-    // Create Initial Tracking History
-    const history_id = 'track-' + Date.now();
-    await createTrackingHistory({
-      id: history_id,
-      order_id,
-      status: initialStatus,
-      updated_at: timestamp
-    });
-
-    const createdOrder = await getOrderById(order_id);
     // Trigger automated notifications in background
-    triggerOrderNotifications(createdOrder, 'create');
+    triggerOrderNotifications({ ...createdOrder, tracking_token: trackingToken }, 'create');
 
-    return res.status(201).json(createdOrder);
+    const safeCreatedOrder = {
+      id: createdOrder.id,
+      order_code: createdOrder.order_code,
+      product: createdOrder.product,
+      quantity: createdOrder.quantity,
+      total_price: createdOrder.total_price,
+      status: createdOrder.status,
+      created_at: createdOrder.created_at
+    };
+    return res.status(201).json({ ...safeCreatedOrder, tracking_token: trackingToken });
 
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    if (/stok produk tidak mencukupi/i.test(err.message || '')) {
+      return res.status(409).json({ error: 'Stok produk tidak mencukupi.' });
+    }
+    if (/produk tidak ditemukan/i.test(err.message || '')) {
+      return res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan.' });
+    }
+    console.error('[Order Creation] Persistent transaction failed:', err);
+    return res.status(503).json({ error: 'Database tidak tersedia; pesanan tidak dibuat. Silakan coba kembali.' });
   }
 });
 
@@ -536,34 +510,53 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 app.get('/api/orders', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const orders = await getAllOrders();
-    return res.json(orders);
+    return res.json(orders.map((order) => {
+      const { payment_receipt_path: _receiptPath, tracking_token_hash: _tokenHash, ...safeOrder } = order;
+      return {
+        ...safeOrder,
+        payment_receipt: Boolean(order.payment_receipt_path || order.payment_receipt)
+      };
+    }));
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 });
 
-// Track order by order_code
-app.get('/api/orders/track/:code', async (req: Request, res: Response) => {
+// A one-time-issued random tracking token is the customer's bearer credential.
+app.get('/api/orders/track/:code', trackingRateLimiter, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   try {
-    const code = req.params.code.trim().toUpperCase();
-    const order = await getOrderByCode(code);
+    const token = req.header('X-Tracking-Token')?.trim() || req.params.code.trim();
+    if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) {
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    }
+    const order = await getOrderByTrackingToken(hashTrackingToken(token));
     
     if (!order) {
-      return res.status(404).json({ error: `Order with tracking code "${code}" not found.` });
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     }
 
     const history = await getTrackingHistoryForOrder(order.id);
-    return res.json({ order, history });
+    return res.json({
+      order: toPublicOrder(order),
+      history: history.map(({ status, updated_at }) => ({ status, updated_at }))
+    });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    console.error('[Order Tracking] Database request failed:', err);
+    return res.status(503).json({ error: 'Data pelacakan sementara tidak tersedia. Silakan coba kembali.' });
   }
 });
 
 // Print-friendly independent checkout receipt bypassing iframe limitation
-app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
+app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   try {
-    const code = req.params.code.trim().toUpperCase();
-    const order = await getOrderByCode(code);
+    const token = req.header('X-Tracking-Token')?.trim() || req.params.code.trim();
+    const order = /^[A-Za-z0-9_-]{40,64}$/.test(token)
+      ? await getOrderByTrackingToken(hashTrackingToken(token))
+      : null;
     
     if (!order) {
       return res.status(404).send(`
@@ -576,7 +569,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
             <div class="bg-white p-8 rounded-3xl shadow-xl max-w-sm text-center border border-slate-100">
               <span class="text-4xl">⚠️</span>
               <h1 class="text-lg font-extrabold text-slate-800 mt-4">Struk Tidak Ditemukan</h1>
-              <p class="text-sm text-slate-500 mt-2">Kode pesanan <strong>${escapeHtml(code)}</strong> tidak terdaftar dalam sistem basis data kami.</p>
+              <p class="text-sm text-slate-500 mt-2">Token pelacakan tidak valid atau pesanan tidak ditemukan.</p>
               <button onclick="window.close()" class="mt-6 px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer">Tutup Halaman</button>
             </div>
           </body>
@@ -596,8 +589,6 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
     const itemPrice = totalPriceNum / safeQty;
     const isUnpaid = order.status === 'Waiting for Payment';
     const safeOrderCode = escapeHtml(order.order_code);
-    const safeCustomerName = escapeHtml(order.customer_name);
-    const safeWhatsapp = escapeHtml(order.whatsapp);
     const safeProduct = escapeHtml(order.product);
 
     // Send high-fidelity boutique styled printable page
@@ -692,14 +683,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
           <!-- Decorative Line -->
           <div class="border-t border-slate-100 my-4"></div>
 
-          <!-- Customer Data block -->
-          <div class="space-y-1 text-slate-700">
-            <p class="text-[9px] font-extrabold tracking-wider font-mono-custom text-slate-400 uppercase">Detil Klien:</p>
-            <div class="text-xs space-y-0.5">
-              <p class="font-bold uppercase">${safeCustomerName}</p>
-              <p class="text-slate-500 font-mono-custom text-[11px]">+${safeWhatsapp}</p>
-            </div>
-          </div>
+          <div class="text-[10px] text-slate-500">Informasi pelanggan disembunyikan pada salinan digital.</div>
 
           <!-- Decorative Line -->
           <div class="border-t border-dashed border-slate-200 my-4"></div>
@@ -754,7 +738,7 @@ app.get('/api/orders/print/:code', async (req: Request, res: Response) => {
               ⏳ PAYMENT STATUS: MENUNGGU PEMBAYARAN
             </div>
             <p class="text-[9.5px] leading-relaxed text-amber-800 font-light font-sans">
-              Silakan selesaikan pembayaran ke Bank BCA 3221064061 a/n Dony Dwi Ristanto dan unggah bukti transfer pada halaman lacak pesanan.
+              Silakan selesaikan pembayaran ke ${escapeHtml(PAYMENT_DETAILS.bankName)} ${escapeHtml(PAYMENT_DETAILS.accountNumber)} a/n ${escapeHtml(PAYMENT_DETAILS.accountName)} dan unggah bukti transfer pada halaman lacak pesanan.
             </p>
           </div>
           ` : `
@@ -813,35 +797,20 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
   const { status, resi_number, admin_notes } = parsed.data;
 
   try {
-    const timestamp = new Date().toISOString();
-    
-    // Fetch existing order details for potential tracking updates
     const existing = await getOrderById(req.params.id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
-    const nextResi = resi_number !== undefined ? resi_number : (existing.resi_number || '');
-    const nextAdminNotes = admin_notes !== undefined ? admin_notes : (existing.admin_notes || '');
-
-    await updateOrderStatus(req.params.id, status, nextResi, nextAdminNotes);
-    
-    // Add to tracking history only if status actually changed or history is empty
-    const historyCount = await countTrackingHistory(req.params.id, status);
-    if (existing.status !== status || historyCount === 0) {
-      const history_id = 'track-' + Date.now() + '-' + Math.floor(Math.random() * 100);
-      await createTrackingHistory({
-        id: history_id,
-        order_id: req.params.id,
-        status,
-        updated_at: timestamp
-      });
-    }
-
-    const finalOrder = await getOrderById(req.params.id);
+    if (!existing || existing.is_deleted) return res.status(404).json({ error: 'Order not found' });
+    const result = await updateOrderStatus(
+      req.params.id,
+      status,
+      resi_number !== undefined ? resi_number : (existing.resi_number || ''),
+      admin_notes !== undefined ? admin_notes : (existing.admin_notes || '')
+    );
+    const finalOrder = result?.order || result;
+    if (!finalOrder) return res.status(404).json({ error: 'Order not found' });
+    const previousStatus = result?.previous_status ?? existing.status;
 
     // Trigger automated notifications if status transitioned to target status
-    if (existing.status !== status) {
+    if (previousStatus !== status) {
       if (status === 'Paid') {
         triggerOrderNotifications(finalOrder, 'PAID');
       } else if (status === 'Shipped') {
@@ -858,107 +827,107 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
 });
 
 // Upload/Submit Payment Receipt (Public for clients to upload their transfer screenshot)
-app.post('/api/orders/:id/receipt', async (req: Request, res: Response) => {
-  const parsed = ReceiptSchema.safeParse(req.body);
+app.post(
+  '/api/orders/:id/receipt',
+  receiptUploadRateLimiter,
+  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '4mb' }),
+  async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = ReceiptSchema.safeParse({ tracking_token: req.header('X-Tracking-Token') || '' });
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0].message });
   }
-  const { payment_receipt } = parsed.data;
+  const tracking_token = parsed.data.tracking_token;
+  if (!Buffer.isBuffer(req.body)) {
+    return res.status(400).json({ error: 'Bukti pembayaran harus dikirim sebagai file gambar.' });
+  }
+  const buffer = req.body as Buffer;
+  const mimeType = req.header('Content-Type') || '';
+  try {
+    validateReceiptBuffer(buffer, mimeType);
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Bukti pembayaran tidak valid.' });
+  }
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(tracking_token)) {
+    return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  }
+  if (!isSupabaseEnabled || !supabase) {
+    return res.status(503).json({ error: 'Penyimpanan bukti pembayaran privat belum dikonfigurasi.' });
+  }
 
-  // Verify the target order exists and is not deleted before processing or uploading storage files
   try {
     const existingOrder = await getOrderById(req.params.id);
     if (!existingOrder || existingOrder.is_deleted) {
-      return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     }
-  } catch (lookupErr: any) {
-    return res.status(500).json({ error: lookupErr.message || 'Gagal memeriksa pesanan' });
-  }
+    if (typeof existingOrder.tracking_token_hash !== 'string') {
+      return res.status(403).json({ error: 'Kredensial kepemilikan pesanan tidak valid.' });
+    }
+    if (!verifyTrackingToken(tracking_token, existingOrder.tracking_token_hash)) {
+      return res.status(403).json({ error: 'Token pelacakan tidak memiliki akses ke pesanan ini.' });
+    }
+    if (existingOrder.status !== 'Waiting for Payment') {
+      return res.status(409).json({ error: 'Bukti pembayaran hanya dapat diunggah untuk pesanan yang menunggu pembayaran.' });
+    }
 
-  // 1. Validate that the input is a valid base64 data URL
-  const base64DataPattern = /^data:([^;]+);base64,(.+)$/;
-  const match = payment_receipt.match(base64DataPattern);
-
-  if (!match) {
-    // If it's already an HTTPS URL, store directly
-    let parsedUrl: URL | null = null;
+    const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1];
+    const filePath = `receipts/${crypto.randomUUID()}.${extension}`;
+    const { error: uploadError } = await supabase.storage
+      .from('payment-receipts')
+      .upload(filePath, buffer, { contentType: mimeType, upsert: false });
+    if (uploadError) throw new Error(`Gagal mengunggah bukti pembayaran: ${uploadError.message}`);
     try {
-      parsedUrl = new URL(payment_receipt);
-    } catch {
-      parsedUrl = null;
-    }
-
-    if (parsedUrl && parsedUrl.protocol === 'https:') {
-      try {
-        const updatedOrder = await updateOrderPaymentReceipt(req.params.id, payment_receipt);
-        if (!updatedOrder) {
-          return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
-        }
-        return res.json({ success: true, order: updatedOrder });
-      } catch (err: any) {
-        return res.status(500).json({ error: err.message });
+      const updatedOrder = await updateOrderPaymentReceipt(req.params.id, filePath);
+      if (!updatedOrder) {
+        await supabase.storage.from('payment-receipts').remove([filePath]);
+        return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
       }
-    }
-    return res.status(400).json({ error: 'Format bukti transfer tidak valid. Harus berupa file gambar valid atau URL HTTPS.' });
-  }
-
-  const mimeType = match[1];
-  const base64Data = match[2];
-
-  // 2. Validate MIME type: jpeg, png, webp
-  const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
-  if (!allowedMimeTypes.includes(mimeType)) {
-    return res.status(400).json({ error: 'Format gambar tidak didukung. Hanya menerima JPEG, PNG, dan WEBP.' });
-  }
-
-  // 3. Validate size: max 5MB
-  const buffer = Buffer.from(base64Data, 'base64');
-  const sizeInBytes = buffer.length;
-  const maxSizeBytes = 5 * 1024 * 1024; // 5MB
-
-  if (sizeInBytes === 0 || sizeInBytes > maxSizeBytes) {
-    return res.status(400).json({ error: 'Ukuran file bukti transfer tidak valid atau melebihi batas maksimal 5MB.' });
-  }
-
-  try {
-    let fileUrl = payment_receipt; // fallback to storing base64
-
-    if (isSupabaseEnabled && supabase) {
-      const fileExtension = mimeType.split('/')[1] || 'jpg';
-      const safeOrderId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');
-      const fileName = `${safeOrderId}_${Date.now()}.${fileExtension}`;
-      const filePath = `receipts/${fileName}`;
-
-      // Upload to Supabase Storage bucket 'payment-receipts'
-      const { error: uploadError } = await supabase.storage
-        .from('payment-receipts')
-        .upload(filePath, buffer, {
-          contentType: mimeType,
-          upsert: true
-        });
-
-      if (uploadError) {
-        console.error('[Supabase Storage] Upload error details:', uploadError);
-        throw new Error(`Gagal mengunggah berkas ke storage: ${uploadError.message}`);
-      }
-
-      // Get public URL
-      const { data: { publicUrl } } = supabase.storage
-        .from('payment-receipts')
-        .getPublicUrl(filePath);
-
-      fileUrl = publicUrl;
+    } catch (error) {
+      await supabase.storage.from('payment-receipts').remove([filePath]);
+      throw error;
     }
 
-    const updatedOrder = await updateOrderPaymentReceipt(req.params.id, fileUrl);
-    if (!updatedOrder) {
-      return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
-    }
-
-    return res.json({ success: true, order: updatedOrder });
+    return res.json({ success: true, payment_status: 'Menunggu verifikasi admin' });
   } catch (err: any) {
     console.error('[Upload Receipt] Error:', err);
-    return res.status(500).json({ error: err.message || 'Gagal memproses unggahan bukti transfer' });
+    const status = /token pelacakan|kepemilikan/i.test(err.message || '') ? 403 : 500;
+    return res.status(status).json({ error: err.message || 'Gagal memproses unggahan bukti transfer.' });
+  }
+  }
+);
+
+app.get('/api/orders/:id/receipt', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!isSupabaseEnabled || !supabase) {
+      return res.status(503).json({ error: 'Penyimpanan bukti pembayaran privat belum dikonfigurasi.' });
+    }
+    const order = await getOrderById(req.params.id);
+    const receiptPath = order?.payment_receipt_path;
+    if (!order || order.is_deleted || typeof receiptPath !== 'string' || !receiptPath.startsWith('receipts/')) {
+      return res.status(404).json({ error: 'Bukti pembayaran privat tidak ditemukan atau belum dimigrasikan.' });
+    }
+    const { data, error } = await supabase.storage
+      .from('payment-receipts')
+      .createSignedUrl(receiptPath, 60);
+    if (error) throw new Error(`Gagal membuat tautan aman: ${error.message}`);
+    return res.json({ signed_url: data.signedUrl, expires_in: 60 });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Gagal mengambil bukti pembayaran.' });
+  }
+});
+
+app.post('/api/orders/:id/tracking-token', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const order = await getOrderById(req.params.id);
+    if (!order || order.is_deleted) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    const trackingToken = createTrackingToken();
+    const updated = await setOrderTrackingTokenHash(req.params.id, hashTrackingToken(trackingToken));
+    if (!updated) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return res.json({ tracking_token: trackingToken });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Gagal menerbitkan token pelacakan.' });
   }
 });
 

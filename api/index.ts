@@ -1,14 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { app } from '../server.ts';
 
-let cachedApp: ((req: IncomingMessage, res: ServerResponse) => unknown) | null = null;
+const expressHandler = app as unknown as (req: IncomingMessage, res: ServerResponse) => unknown;
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
-    if (!cachedApp) {
-      const mod = await import('../server.js');
-      cachedApp = mod.app;
-    }
-
     await new Promise<void>((resolve, reject) => {
       const onDone = () => {
         res.removeListener('finish', onDone);
@@ -28,7 +24,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.once('error', onError);
 
       try {
-        cachedApp!(req, res);
+        expressHandler(req, res);
       } catch (syncErr) {
         onError(syncErr as Error);
       }

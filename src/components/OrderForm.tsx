@@ -6,6 +6,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingBag, ChevronLeft, CreditCard, Send, CheckCircle, ArrowRight, MessageSquare, Copy } from 'lucide-react';
 import { Product, categoryLabels, statusLabels } from '../types';
+import { PAYMENT_DETAILS } from '../../shared/payment';
 
 interface OrderFormProps {
   selectedProduct: Product | null;
@@ -91,7 +92,12 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
       }
 
       const data = await res.json();
-      setCreatedOrder(data);
+      setCreatedOrder({
+        ...data,
+        customer_name: name.trim(),
+        whatsapp: whatsapp.trim(),
+        notes: notes.trim()
+      });
     } catch (err: any) {
       setError(err.message || 'Terjadi kesalahan saat memproses data reservasi order Anda.');
     } finally {
@@ -101,7 +107,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
 
   const handleCopyCode = () => {
     if (createdOrder) {
-      navigator.clipboard.writeText(createdOrder.order_code);
+      navigator.clipboard.writeText(createdOrder.tracking_token);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
     }
@@ -111,7 +117,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
   if (createdOrder) {
     const formattedPrice = createdOrder.total_price.toLocaleString('id-ID');
     const waText = encodeURIComponent(
-      `Halo Admin Jastip byDSI! 🌸\n\nBerikut adalah data konfirmasi pesanan Pre-Order saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${createdOrder.order_code}\n• *Nama Lengkap :* ${createdOrder.customer_name}\n• *No. WhatsApp :* ${createdOrder.whatsapp}\n• *Produk        :* ${createdOrder.product}\n• *Jumlah        :* ${createdOrder.quantity} pcs\n• *Total Tagihan :* Rp ${formattedPrice}\n──────────────────────\n\n✨ *Catatan Khusus:* \n${createdOrder.notes ? createdOrder.notes : '- Tidak ada.'}\n\nSaya akan segera melampirkan screenshot bukti transfer transaksi ini ke Bank BCA atas nama Dony Dwi Ristanto. Mohon bantuan Kakak untuk melakukan verifikasi. Terima kasih banyak! 💕`
+      `Halo Admin Jastip byDSI! 🌸\n\nBerikut adalah data konfirmasi pesanan Pre-Order saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${createdOrder.order_code}\n• *Nama Lengkap :* ${createdOrder.customer_name}\n• *No. WhatsApp :* ${createdOrder.whatsapp}\n• *Produk        :* ${createdOrder.product}\n• *Jumlah        :* ${createdOrder.quantity} pcs\n• *Total Tagihan :* Rp ${formattedPrice}\n──────────────────────\n\n✨ *Catatan Khusus:* \n${createdOrder.notes ? createdOrder.notes : '- Tidak ada.'}\n\nSaya akan segera melampirkan screenshot bukti transfer transaksi ini ke ${PAYMENT_DETAILS.bankName} atas nama ${PAYMENT_DETAILS.accountName}. Mohon bantuan Kakak untuk melakukan verifikasi. Terima kasih banyak! 💕`
     );
     const whatsappLink = `https://wa.me/6285649059650?text=${waText}`;
 
@@ -135,15 +141,15 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
             {/* Tracking Code Box */}
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
               <div>
-                <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block">Kode Pelacakan Pesanan</span>
-                <span className="text-lg font-bold tracking-widest text-pink-600 block">{createdOrder.order_code}</span>
+                <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block">Token Pelacakan Privat</span>
+                <span className="text-sm font-bold tracking-widest text-pink-600 block break-all">{createdOrder.tracking_token}</span>
               </div>
               <button
                 id="copy-code-btn"
                 onClick={handleCopyCode}
                 className="py-2 px-3 border border-pink-100 hover:border-pink-300 bg-pink-50/20 hover:bg-pink-50/60 rounded-xl text-pink-500 hover:text-pink-600 transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider shadow-2xs active:scale-95"
               >
-                {copiedCode ? 'Tersalin!' : <><Copy className="w-3.5 h-3.5" /> Salin Kode Lacak</>}
+                {copiedCode ? 'Tersalin!' : <><Copy className="w-3.5 h-3.5" /> Salin Token</>}
               </button>
             </div>
 
@@ -152,6 +158,10 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
               <div className="flex justify-between">
                 <span className="text-slate-400 font-light">Produk Pemesanan:</span>
                 <span className="font-semibold text-slate-700 right-0">{createdOrder.product}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400 font-light">Referensi Pesanan:</span>
+                <span className="font-mono font-semibold text-slate-700">{createdOrder.order_code}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400 font-light">Jumlah Slot:</span>
@@ -179,9 +189,9 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
               Silakan transfer jumlah tagihan yang tepat untuk mengonfirmasi pesanan pre-order butik Anda:
             </p>
             <div className="font-mono text-xs bg-white border border-slate-100 rounded-xl p-4 text-slate-600 space-y-1.5 mb-4 shadow-sm">
-              <p><strong>Nama Bank:</strong> Bank Central Asia (BCA)</p>
-              <p><strong>Nomor Rekening:</strong> <span className="font-bold text-slate-700">3221064061</span></p>
-              <p><strong>Atas Nama:</strong> Dony Dwi Ristanto</p>
+              <p><strong>Nama Bank:</strong> {PAYMENT_DETAILS.bankName}</p>
+              <p><strong>Nomor Rekening:</strong> <span className="font-bold text-slate-700">{PAYMENT_DETAILS.accountNumber}</span></p>
+              <p><strong>Atas Nama:</strong> {PAYMENT_DETAILS.accountName}</p>
             </div>
             <p className="text-[11px] font-light text-slate-400 leading-normal">
               Setelah Anda selesai melakukan transfer bank, ambil tangkapan layar (screenshot) bukti transfer Anda lalu klik tombol di bawah ini untuk mengirimkan konfirmasi langsung melalui WhatsApp kami.
@@ -201,7 +211,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
             
             <button
               id="confirm-track-btn"
-              onClick={() => onSetTrackCode(createdOrder.order_code)}
+              onClick={() => onSetTrackCode(createdOrder.tracking_token)}
               className="bg-white border border-pink-200 hover:border-pink-400 text-pink-500 font-semibold text-xs tracking-wider uppercase py-3.5 px-6 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
             >
               Lacak Status Pesanan <ArrowRight className="w-3.5 h-3.5" />

@@ -5,6 +5,7 @@
 
 import { Resend } from 'resend';
 import { addOrderNotificationLog } from './db.js';
+import { PAYMENT_DETAILS } from '../shared/payment.js';
 
 // Setup explanation comments for the user as requested:
 /**
@@ -109,7 +110,9 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
 
   // Base URL for app tracking
   const appUrl = process.env.APP_URL || 'https://jastipbydsi.com';
-  const trackingLink = `${appUrl}?track=${encodeURIComponent(order.order_code || '')}`;
+  const trackingLink = order.tracking_token
+    ? `${appUrl}/#track=${encodeURIComponent(order.tracking_token)}`
+    : '';
 
   return `
 <!DOCTYPE html>
@@ -145,7 +148,7 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
               <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #fafafa; border: 1px solid #e2e8f0; border-radius: 16px; padding: 20px; margin-bottom: 25px;">
                 <tr>
                   <td colspan="2" style="border-bottom: 1px solid #f1f5f9; padding-bottom: 12px; margin-bottom: 12px;">
-                    <span style="font-size: 9px; text-transform: uppercase; font-weight: bold; color: #94a3b8; letter-spacing: 0.1em; display: block;">Kode Pelacakan Pesanan</span>
+                    <span style="font-size: 9px; text-transform: uppercase; font-weight: bold; color: #94a3b8; letter-spacing: 0.1em; display: block;">Referensi Pesanan</span>
                     <span style="font-size: 18px; font-weight: bold; color: #db2777; letter-spacing: 0.05em; margin-top: 3px; display: block;">${safeOrderCode}</span>
                   </td>
                 </tr>
@@ -178,15 +181,15 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
                 <table width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 12px; line-height: 1.6; color: #475569;">
                   <tr>
                     <td style="padding: 2px 0;"><strong>Bank Penerima:</strong></td>
-                    <td align="right">Bank Central Asia (BCA)</td>
+                    <td align="right">${escapeHtml(PAYMENT_DETAILS.bankName)}</td>
                   </tr>
                   <tr>
                     <td style="padding: 2px 0;"><strong>Nomor Rekening:</strong></td>
-                    <td align="right" style="font-weight: bold; color: #1e293b; font-size: 13px;">3221064061</td>
+                    <td align="right" style="font-weight: bold; color: #1e293b; font-size: 13px;">${escapeHtml(PAYMENT_DETAILS.accountNumber)}</td>
                   </tr>
                   <tr>
                     <td style="padding: 2px 0;"><strong>Atas Nama:</strong></td>
-                    <td align="right">Dony Dwi Ristanto</td>
+                    <td align="right">${escapeHtml(PAYMENT_DETAILS.accountName)}</td>
                   </tr>
                 </table>
                 <p style="margin: 12px 0 0 0; font-size: 11px; color: #94a3b8; line-height: 1.5; font-style: italic;">
@@ -196,11 +199,11 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
               ` : ''}
 
               <!-- Main Button CTA -->
-              <div style="text-align: center; margin-top: 25px;">
+              ${trackingLink ? `<div style="text-align: center; margin-top: 25px;">
                 <a href="${trackingLink}" target="_blank" style="background-color: #db2777; color: #ffffff; text-decoration: none; padding: 14px 28px; border-radius: 12px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; display: inline-block; box-shadow: 0 4px 12px rgba(219, 72, 153, 0.25);">
                   Lacak Pesanan Saya 🌸
                 </a>
-              </div>
+              </div>` : `<p style="font-size: 12px; color: #64748b;">Gunakan token pelacakan privat yang diberikan saat pemesanan untuk melihat status pesanan.</p>`}
             </td>
           </tr>
 
@@ -309,7 +312,9 @@ export async function sendWhatsAppNotification(
   try {
     const formattedPrice = Number(order.total_price).toLocaleString('id-ID');
     const appUrl = process.env.APP_URL || 'https://jastipbydsi.com';
-    const trackingLink = `${appUrl}?track=${order.order_code}`;
+    const trackingLink = order.tracking_token
+      ? `${appUrl}/#track=${encodeURIComponent(order.tracking_token)}`
+      : '';
 
     // Build the request body
     let requestBody: any;
@@ -349,13 +354,13 @@ export async function sendWhatsAppNotification(
       // 2. Fallback text-based notification (Used for developer sandbox or quick testing)
       let bodyText = '';
       if (type === 'create') {
-        bodyText = `Halo *${order.customer_name}*! 🌸\n\nReservasi Pre-Order Jastip byDSI Anda berhasil dengan Kode: *${order.order_code}*.\n\n• Produk: ${order.product}\n• Jumlah: ${order.quantity} pcs\n• Tagihan: Rp ${formattedPrice}\n\nSilakan selesaikan pembayaran Anda ke Bank BCA 3221064061 a/n Dony Dwi Ristanto, lalu konfirmasikan ke kami.\n\nLacak: ${trackingLink}`;
+        bodyText = `Halo *${order.customer_name}*! 🌸\n\nReservasi Pre-Order Jastip byDSI Anda berhasil dengan referensi: *${order.order_code}*.\n\n• Produk: ${order.product}\n• Jumlah: ${order.quantity} pcs\n• Tagihan: Rp ${formattedPrice}\n\nSilakan selesaikan pembayaran Anda ke ${PAYMENT_DETAILS.bankName} ${PAYMENT_DETAILS.accountNumber} a/n ${PAYMENT_DETAILS.accountName}.\n\n${trackingLink ? `Lacak pesanan: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
       } else if (type === 'PAID') {
-        bodyText = `Halo *${order.customer_name}*! 🎉\n\nPembayaran untuk pesanan *${order.order_code}* telah berhasil diverifikasi oleh Admin. Slot Anda sudah diamankan dan sedang diproses belanja. Terima kasih banyak!\n\nLacak: ${trackingLink}`;
+        bodyText = `Halo *${order.customer_name}*! 🎉\n\nPembayaran untuk pesanan *${order.order_code}* telah berhasil diverifikasi oleh Admin. Slot Anda sudah diamankan dan sedang diproses belanja. Terima kasih banyak!\n\n${trackingLink ? `Lacak: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
       } else if (type === 'SHIPPED') {
-        bodyText = `Halo *${order.customer_name}*! 📦\n\nKabar baik! Paket pesanan *${order.order_code}* Anda (${order.product}) telah diserahkan ke pihak kurir ekspedisi.\n\n• Nomor Resi: *${order.resi_number || '-'}*\n\nPaket sedang dalam perjalanan menuju ke alamat Anda.\n\nLacak: ${trackingLink}`;
+        bodyText = `Halo *${order.customer_name}*! 📦\n\nKabar baik! Paket pesanan *${order.order_code}* Anda (${order.product}) telah diserahkan ke pihak kurir ekspedisi.\n\n• Nomor Resi: *${order.resi_number || '-'}*\n\nPaket sedang dalam perjalanan menuju ke alamat Anda.\n\n${trackingLink ? `Lacak: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
       } else if (type === 'COMPLETED') {
-        bodyText = `Halo *${order.customer_name}*! 💕\n\nPre-Order Anda dengan Kode: *${order.order_code}* telah dinyatakan Selesai & Diterima. Terima kasih banyak atas kepercayaan Anda berbelanja dengan Jastip byDSI!\n\nLacak: ${trackingLink}`;
+        bodyText = `Halo *${order.customer_name}*! 💕\n\nPre-Order Anda dengan referensi: *${order.order_code}* telah dinyatakan Selesai & Diterima. Terima kasih banyak atas kepercayaan Anda berbelanja dengan Jastip byDSI!\n\n${trackingLink ? `Lacak: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
       }
 
       requestBody = {

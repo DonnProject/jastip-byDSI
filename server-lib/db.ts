@@ -7,7 +7,6 @@ import { join } from 'path';
 import { readFileSync, existsSync } from 'fs';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
-import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
 import { initializeApp } from 'firebase/app';
 import { 
@@ -20,17 +19,13 @@ import {
   deleteDoc, 
   query, 
   where, 
-  orderBy, 
-  limit 
+  orderBy,
+  limit,
+  runTransaction
 } from 'firebase/firestore';
 
 // Load environmental configuration (.env file)
 dotenv.config();
-
-// Password helper using bcryptjs
-export function hashPassword(password: string): string {
-  return bcrypt.hashSync(password, 10);
-}
 
 // 1. Initialize Supabase if credentials are provided in env (such as on Vercel)
 let rawSupabaseUrl = (process.env.SUPABASE_URL || '').trim();
@@ -40,7 +35,19 @@ if (rawSupabaseUrl.endsWith('/rest/v1')) {
   rawSupabaseUrl = rawSupabaseUrl.slice(0, -9);
 }
 const supabaseUrl = rawSupabaseUrl;
-const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_NON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
+const supabaseConfigured = Boolean(supabaseUrl || supabaseKey);
+
+if (supabaseUrl && !supabaseKey) {
+  throw new Error('SUPABASE_URL is configured, but SUPABASE_SERVICE_ROLE_KEY is missing. Refusing to use a public key or another database.');
+}
+if (supabaseConfigured && (
+  !supabaseUrl.startsWith('https://') ||
+  supabaseUrl.includes('xxxxxx') ||
+  supabaseUrl.includes('placeholder')
+)) {
+  throw new Error('Supabase configuration is invalid. Refusing to use another database or in-memory storage.');
+}
 
 export const hasSupabaseConfig = !!(
   supabaseUrl && 
@@ -122,15 +129,23 @@ try {
   console.error('[DSI Database] Error initializing Firebase Firestore:', err.message || err);
 }
 
-// Variable to signal that we are running 100% on cloud databases (Supabase or Firebase) (now also backed by in-memory graceful fallback)
+// Supabase is authoritative whenever configured; Firebase is only used when Supabase is not configured.
 export const fallbackToSqlite = false;
 
-// 3. Fallback In-Memory Datastore to prevent failure if cloud services are disconnected/offline
-export const inMemoryAdmins: any[] = [
-  { id: 'admin-dony', username: 'Dony', password_hash: hashPassword('JastipDesiRistanti123') },
-  { id: 'admin-desi', username: 'Desi', password_hash: hashPassword('JastipDesiRistanti123') },
-  { id: 'admin-rori', username: 'Rori', password_hash: hashPassword('JastipDesiRistanti123') }
-];
+function assertPersistentDatabase(): void {
+  if (supabaseConfigured) {
+    if (!isSupabaseEnabled || !supabase) {
+      throw new Error('Configured Supabase is unavailable; the application will not use a local fallback.');
+    }
+    return;
+  }
+  if (!db) {
+    throw new Error('No persistent database is configured; the operation was not accepted.');
+  }
+}
+
+// Legacy in-memory fixtures are not used when persistent storage is unavailable.
+export const inMemoryAdmins: any[] = [];
 
 export const inMemoryProducts: any[] = [
   {
@@ -189,29 +204,9 @@ export const inMemoryProducts: any[] = [
   }
 ];
 
-export const inMemoryOrders: any[] = [
-  {
-    id: 'order-initial-01',
-    order_code: 'BYDSI-0001',
-    customer_name: 'Budi Santoso',
-    whatsapp: '6281234567890',
-    product: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-    quantity: 1,
-    notes: 'Kado ultah adik, tolong dibungkus rapi aman!',
-    total_price: 1150000,
-    status: 'In Transit',
-    created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-    is_deleted: false,
-    payment_receipt: ''
-  }
-];
+export const inMemoryOrders: any[] = [];
 
-export const inMemoryTrackingHistory: any[] = [
-  { id: 'track-01', order_id: 'order-initial-01', status: 'Waiting for Payment', updated_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString() },
-  { id: 'track-02', order_id: 'order-initial-01', status: 'Paid', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000 - 4 * 60 * 60 * 1000).toISOString() },
-  { id: 'track-03', order_id: 'order-initial-01', status: 'Ordered', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString() },
-  { id: 'track-04', order_id: 'order-initial-01', status: 'In Transit', updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString() }
-];
+export const inMemoryTrackingHistory: any[] = [];
 
 export const inMemoryTestimonials: any[] = [];
 
@@ -257,50 +252,7 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs = 2500): Promise<T
 }
 
 export async function checkAndLazySeed() {
-  if (isAlreadySeededChecked || isSeedingInProgress) return;
-  
-  if ((isSupabaseEnabled && supabase) || db) {
-    isSeedingInProgress = true;
-    try {
-      // For Supabase
-      if (isSupabaseEnabled && supabase) {
-        console.log('[DSI Database] Mengecek status seed di Supabase secara lazy...');
-        try {
-          const { data, error } = (await withTimeout(supabase.from('products').select('id').limit(1), 2500)) as any;
-          if (error) {
-            console.warn('[DSI Database] Gagal query Supabase (mungkin tabel belum dibuat di SQL Editor atau RLS aktif). Menggunakan mode fallback aman...', error);
-            isSupabaseEnabled = false;
-          } else if (!data || data.length === 0) {
-            console.log('[DSI Database] Basis data Supabase masih kosong, memulai auto-seed...');
-            await withTimeout(autoSeedSupabase(), 20000);
-          }
-        } catch (supaErr: any) {
-          console.warn('[DSI Database] Exception ketika query Supabase atau timeout. Menggunakan mode fallback aman...', supaErr.message || supaErr);
-          isSupabaseEnabled = false;
-        }
-      }
-      
-      // For Firebase
-      if (db) {
-        console.log('[DSI Database] Mengecek status seed di Firebase secara lazy...');
-        try {
-          const ref = collection(db, 'products');
-          const snap = await withTimeout(getDocs(query(ref, limit(1))), 2500);
-          if (snap.empty) {
-            console.log('[DSI Database] Basis data Firebase masih kosong, memulai auto-seed...');
-            await withTimeout(autoSeedSupabase(), 20000);
-          }
-        } catch (fireErr: any) {
-          console.warn('[DSI Database] Gagal query Firebase atau timeout ketika seeding. Akan dicoba lagi nanti...', fireErr.message || fireErr);
-        }
-      }
-      isAlreadySeededChecked = true;
-    } catch (e: any) {
-      console.error('[DSI Database] Gagal menjalankan lazy seeding:', e.message || e);
-    } finally {
-      isSeedingInProgress = false;
-    }
-  }
+  assertPersistentDatabase();
 }
 
 /**
@@ -319,15 +271,11 @@ export async function getAdminByUsername(username: string): Promise<any> {
       )) as any;
       
       if (error) throw error;
-      if (data && data.length > 0) {
-        const matched = data.find((a: any) => a.username && a.username.toLowerCase() === username.trim().toLowerCase());
-        if (matched) return matched;
-      }
+      const matched = data?.find((a: any) => a.username && a.username.toLowerCase() === username.trim().toLowerCase());
+      return matched || null;
     } catch (err: any) {
       console.error('[DSI Database - Supabase] getAdminByUsername error:', err.message || err);
-      console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
-      isSupabaseEnabled = false;
-      supabase = null;
+      throw new Error(`Supabase admin lookup failed: ${err.message || err}`);
     }
   }
 
@@ -346,34 +294,18 @@ export async function getAdminByUsername(username: string): Promise<any> {
       if (found) return found;
     } catch (err: any) {
       console.error('[DSI Database - Firebase] getAdminByUsername error:', err.message || err);
-      console.warn('[DSI Database] Firebase query failed. Falling back gracefully...');
+      throw new Error(`Firebase admin lookup failed: ${err.message || err}`);
     }
   }
 
-  // Graceful local memory fallback
-  const localAdmin = inMemoryAdmins.find(a => a.username.toLowerCase() === username.toLowerCase());
-  if (localAdmin) {
-    console.log('[DSI Database] Admin berhasil login menggunakan fallback in-memory schema:', username);
-    return localAdmin;
-  }
-
-  return null;
+  throw new Error('No persistent database is configured for administrator authentication.');
 }
 
 /**
- * UPDATES AN ADMIN'S PASSWORD HASH IN BOTH SUPABASE AND FIREBASE
+ * Updates an administrator password in the configured primary database.
  */
 export async function updateAdminPasswordHash(adminId: string, newHash: string): Promise<boolean> {
-  let success = false;
-
-  // Update in-memory fallback
-  const inMem = inMemoryAdmins.find(a => a.id === adminId);
-  if (inMem) {
-    inMem.password_hash = newHash;
-    success = true;
-  }
-
-  // Update Supabase if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
     try {
       const { error } = await supabase
@@ -381,26 +313,24 @@ export async function updateAdminPasswordHash(adminId: string, newHash: string):
         .update({ password_hash: newHash })
         .eq('id', adminId);
       if (error) throw error;
-      success = true;
       console.log(`[DSI Database - Supabase] Updated password_hash for admin ${adminId} successfully.`);
     } catch (err: any) {
-      console.error('[DSI Database - Supabase] updateAdminPasswordHash error:', err.message || err);
+      throw new Error(`Supabase admin password update failed: ${err.message || err}`);
     }
+    return true;
   }
 
-  // Update Firebase Firestore
   if (db) {
     try {
       const docRef = doc(db, 'admins', adminId);
       await setDoc(docRef, { password_hash: newHash }, { merge: true });
-      success = true;
       console.log(`[DSI Database - Firebase] Updated password_hash for admin ${adminId} successfully.`);
     } catch (err: any) {
-      console.error('[DSI Database - Firebase] updateAdminPasswordHash error:', err.message || err);
+      throw new Error(`Firebase admin password update failed: ${err.message || err}`);
     }
   }
 
-  return success;
+  throw new Error('No persistent database is configured for administrator password updates.');
 }
 
 /**
@@ -487,10 +417,7 @@ export async function getProducts(
       const rawProducts = data || [];
       return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
     } catch (err: any) {
-      console.error('[DSI Database - Supabase] getProducts error:', err.message || err);
-      console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
-      isSupabaseEnabled = false;
-      supabase = null;
+      throw new Error(`Supabase product query failed: ${err.message || err}`);
     }
   }
 
@@ -513,17 +440,11 @@ export async function getProducts(
 
       return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
     } catch (err: any) {
-       console.error('[DSI Database - Firebase] getProducts error:', err.message || err);
-       console.warn('[DSI Database] Firebase query failed. Falling back gracefully...');
+      throw new Error(`Firebase product query failed: ${err.message || err}`);
     }
   }
 
-  // Graceful in-memory fallback
-  let localProductsList = [...inMemoryProducts];
-  if (category && category !== 'All') {
-    localProductsList = localProductsList.filter(p => p.category === category);
-  }
-  return applyProductsFiltersAndSorting(localProductsList, search, minPrice, maxPrice, inStockOnly, sortBy);
+  throw new Error('No persistent database is configured for product listing.');
 }
 
 export async function getProductById(id: string): Promise<any> {
@@ -538,7 +459,7 @@ export async function getProductById(id: string): Promise<any> {
       if (error) throw error;
       return (data && data.length > 0) ? data[0] : null;
     } catch (err) {
-      console.error('[DSI Database - Supabase] getProductById error:', err);
+      throw new Error(`Supabase product lookup failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -551,14 +472,15 @@ export async function getProductById(id: string): Promise<any> {
         return { id: docSnap.id, ...docSnap.data() };
       }
     } catch (err) {
-      console.error('[DSI Database - Firebase] getProductById error:', err);
+      throw new Error(`Firebase product lookup failed: ${(err as Error).message || err}`);
     }
   }
 
-  return inMemoryProducts.find(p => p.id === id) || null;
+  throw new Error('No persistent database is configured for product lookup.');
 }
 
 export async function createProduct(p: { name: string; category: string; description: string; price: number; stock: number; image: string }): Promise<any> {
+  assertPersistentDatabase();
   const id = 'prod-' + Date.now();
   const pData = {
     id,
@@ -570,9 +492,6 @@ export async function createProduct(p: { name: string; category: string; descrip
     image: p.image
   };
 
-  // Sync to in-memory datastore
-  inMemoryProducts.push(pData);
-
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -580,7 +499,7 @@ export async function createProduct(p: { name: string; category: string; descrip
       if (error) throw error;
       return pData;
     } catch (err) {
-      console.error('[DSI Database - Supabase] createProduct error:', err);
+      throw new Error(`Supabase product creation failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -591,14 +510,15 @@ export async function createProduct(p: { name: string; category: string; descrip
       await setDoc(docRef, pData);
       return pData;
     } catch (err) {
-      console.error('[DSI Database - Firebase] createProduct error:', err);
+      throw new Error(`Firebase product creation failed: ${(err as Error).message || err}`);
     }
   }
 
-  return pData;
+  throw new Error('No persistent database is configured for product creation.');
 }
 
 export async function updateProduct(id: string, p: { name: string; category: string; description: string; price: number; stock: number; image: string }): Promise<any> {
+  assertPersistentDatabase();
   const updateData = {
     name: p.name,
     category: p.category,
@@ -608,12 +528,6 @@ export async function updateProduct(id: string, p: { name: string; category: str
     image: p.image
   };
 
-  // Sync to in-memory datastore
-  const idx = inMemoryProducts.findIndex(item => item.id === id);
-  if (idx !== -1) {
-    inMemoryProducts[idx] = { ...inMemoryProducts[idx], ...updateData };
-  }
-
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -621,7 +535,7 @@ export async function updateProduct(id: string, p: { name: string; category: str
       if (error) throw error;
       return { id, ...updateData };
     } catch (err) {
-      console.error('[DSI Database - Supabase] updateProduct error:', err);
+      throw new Error(`Supabase product update failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -632,31 +546,24 @@ export async function updateProduct(id: string, p: { name: string; category: str
       await setDoc(docRef, updateData, { merge: true });
       return { id, ...updateData };
     } catch (err) {
-      console.error('[DSI Database - Firebase] updateProduct error:', err);
+      throw new Error(`Firebase product update failed: ${(err as Error).message || err}`);
     }
   }
 
-  return { id, ...updateData };
+  throw new Error('No persistent database is configured for product updates.');
 }
 
 export async function deleteProduct(id: string): Promise<boolean> {
-  // Sync to in-memory datastore
-  const idx = inMemoryProducts.findIndex(item => item.id === id);
-  if (idx !== -1) {
-    inMemoryProducts.splice(idx, 1);
-  }
-
-  let success = false;
-
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
       const { error } = await supabase.from('products').delete().eq('id', id);
       if (error) throw error;
-      success = true;
     } catch (err) {
-      console.error('[DSI Database - Supabase] deleteProduct error:', err);
+      throw new Error(`Supabase product deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
   // Fallback to Firebase Firestore
@@ -664,20 +571,20 @@ export async function deleteProduct(id: string): Promise<boolean> {
     try {
       const docRef = doc(db, 'products', id);
       await deleteDoc(docRef);
-      success = true;
     } catch (err) {
-      console.error('[DSI Database - Firebase] deleteProduct error:', err);
+      throw new Error(`Firebase product deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
-  return success || (!isSupabaseEnabled && !db);
+  throw new Error('No persistent database is configured for product deletion.');
 }
 
 /**
  * ORDERS & TRACKING ENDPOINTS
  */
 export async function getLatestOrderCode(): Promise<string | null> {
-  // Try Supabase first if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
     try {
       const { data, error } = await supabase
@@ -689,7 +596,7 @@ export async function getLatestOrderCode(): Promise<string | null> {
       if (error) throw error;
       return (data && data.length > 0) ? data[0].order_code : null;
     } catch (err) {
-      console.error('[DSI Database - Supabase] getLatestOrderCode error:', err);
+      throw new Error(`Supabase latest order-code lookup failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -718,151 +625,104 @@ export async function getLatestOrderCode(): Promise<string | null> {
         orders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
         return orders[0]?.order_code || null;
       } catch (innerErr) {
-        console.error('[DSI Database] getLatestOrderCode fatal error:', innerErr);
+        throw new Error(`Firebase latest order-code lookup failed: ${(innerErr as Error).message || innerErr}`);
       }
     }
   }
 
-  // Graceful in-memory fallback
-  if (inMemoryOrders.length > 0) {
-    const list = [...inMemoryOrders];
-    list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-    return list[0].order_code || null;
-  }
-  return null;
+  throw new Error('No persistent database is configured for order-code lookup.');
 }
 
 export async function createOrder(o: {
-  id: string;
-  order_code: string;
   customer_name: string;
   whatsapp: string;
   customer_email?: string;
-  notifications_log?: string[];
-  product: string;
+  product_id: string;
   quantity: number;
   notes: string;
-  total_price: number;
-  status: string;
+  tracking_token_hash: string;
   created_at: string;
 }): Promise<any> {
-  const oData = { ...o, is_deleted: false, payment_receipt: '' };
-  
-  // Sync to in-memory datastore
-  inMemoryOrders.push(oData);
-
-  // Try Supabase first if active
+  assertPersistentDatabase();
+  const initialStatus = 'Waiting for Payment';
   if (isSupabaseEnabled && supabase) {
     try {
-      const { error } = await supabase.from('orders').insert(oData);
-      if (error) {
-        // If error is because columns don't exist yet, retry with stripped properties
-        if (error.code === '42703' || (error.message && error.message.includes('column'))) {
-          console.warn('[DSI Database - Supabase] Column customer_email or notifications_log does not exist yet. Stripping and retrying...');
-          const stripped = { ...oData };
-          delete stripped.customer_email;
-          delete (stripped as any).notifications_log;
-          const { error: retryError } = await supabase.from('orders').insert(stripped);
-          if (retryError) throw retryError;
-        } else {
-          throw error;
-        }
-      }
-      return oData;
-    } catch (err) {
-      console.error('[DSI Database - Supabase] createOrder error:', err);
+      const { data, error } = await supabase.rpc('create_order_atomic', {
+        p_customer_name: o.customer_name,
+        p_whatsapp: o.whatsapp,
+        p_customer_email: o.customer_email || null,
+        p_product_id: o.product_id,
+        p_quantity: o.quantity,
+        p_notes: o.notes,
+        p_tracking_token_hash: o.tracking_token_hash,
+        p_created_at: o.created_at
+      });
+      if (error) throw error;
+      const createdOrder = Array.isArray(data) ? data[0] : data;
+      if (!createdOrder) throw new Error('Atomic order creation returned no order.');
+      return createdOrder;
+    } catch (err: any) {
+      throw new Error(`Supabase could not save the order transaction: ${err.message || err}`);
     }
   }
 
-  // Fallback to Firebase Firestore
   if (db) {
     try {
-      const docRef = doc(db, 'orders', o.id);
-      await setDoc(docRef, oData);
-      return oData;
-    } catch (err) {
-      console.error('[DSI Database - Firebase] createOrder error:', err);
+      const id = crypto.randomUUID();
+      const orderCode = `BYDSI-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+      const orderRef = doc(db, 'orders', id);
+      const productRef = doc(db, 'products', o.product_id);
+      const historyRef = doc(db, 'tracking_history', crypto.randomUUID());
+      let createdOrder: any;
+      await runTransaction(db, async (transaction) => {
+        const productSnapshot = await transaction.get(productRef);
+        if (!productSnapshot.exists()) throw new Error('Produk tidak ditemukan.');
+        const product = productSnapshot.data() as any;
+        if (product.stock < o.quantity) throw new Error('Stok produk tidak mencukupi.');
+        createdOrder = {
+          id,
+          order_code: orderCode,
+          customer_name: o.customer_name,
+          whatsapp: o.whatsapp,
+          customer_email: o.customer_email || '',
+          product: product.name,
+          quantity: o.quantity,
+          notes: o.notes,
+          total_price: Number(product.price) * o.quantity,
+          status: initialStatus,
+          created_at: o.created_at,
+          tracking_token_hash: o.tracking_token_hash,
+          payment_receipt_path: null,
+          is_deleted: false
+        };
+        transaction.update(productRef, { stock: product.stock - o.quantity });
+        transaction.set(orderRef, createdOrder);
+        transaction.set(historyRef, {
+          id: historyRef.id,
+          order_id: id,
+          status: initialStatus,
+          updated_at: o.created_at
+        });
+      });
+      return createdOrder;
+    } catch (err: any) {
+      throw new Error(`Firebase could not save the order transaction: ${err.message || err}`);
     }
   }
 
-  return oData;
+  throw new Error('No persistent database is configured; the order was not accepted.');
 }
 
 export async function decrementProductStock(productId: string, quantity: number): Promise<void> {
-  // Sync in-memory stock first
-  const p = inMemoryProducts.find(item => item.id === productId);
-  if (p) {
-    p.stock = Math.max(0, (p.stock || 0) - Number(quantity));
-  }
-
-  // Try Supabase first if active
-  if (isSupabaseEnabled && supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('products')
-        .select('stock')
-        .eq('id', productId);
-      
-      if (error) throw error;
-      if (data && data.length > 0) {
-        const currentStock = data[0].stock || 0;
-        const nextStock = Math.max(0, currentStock - Number(quantity));
-        await supabase.from('products').update({ stock: nextStock }).eq('id', productId);
-      }
-      return;
-    } catch (err) {
-      console.error('[DSI Database - Supabase] decrementProductStock error:', err);
-    }
-  }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'products', productId);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        const pData = docSnap.data() as any;
-        const currentStock = pData.stock || 0;
-        const nextStock = Math.max(0, currentStock - Number(quantity));
-        await setDoc(docRef, { stock: nextStock }, { merge: true });
-      }
-    } catch (err) {
-      console.error('[DSI Database - Firebase] decrementProductStock error:', err);
-    }
-  }
+  throw new Error('Stock must be reserved atomically while creating an order; standalone decrement is disabled.');
 }
 
 export async function createTrackingHistory(h: { id: string; order_id: string; status: string; updated_at: string }): Promise<any> {
-  // Sync to in-memory datastore
-  inMemoryTrackingHistory.push(h);
-
-  // Try Supabase first if active
-  if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('tracking_history').insert(h);
-      if (error) throw error;
-      return h;
-    } catch (err) {
-      console.error('[DSI Database - Supabase] createTrackingHistory error:', err);
-    }
-  }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'tracking_history', h.id);
-      await setDoc(docRef, h);
-      return h;
-    } catch (err) {
-      console.error('[DSI Database - Firebase] createTrackingHistory error:', err);
-    }
-  }
-
-  return h;
+  throw new Error('Tracking history must be created with its order/status transaction; standalone writes are disabled.');
 }
 
 export async function getAllOrders(): Promise<any[]> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -874,10 +734,7 @@ export async function getAllOrders(): Promise<any[]> {
       if (error) throw error;
       return data || [];
     } catch (err) {
-      console.error('[DSI Database - Supabase] getAllOrders error:', err);
-      console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
-      isSupabaseEnabled = false;
-      supabase = null;
+      throw new Error(`Supabase order listing failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -901,22 +758,16 @@ export async function getAllOrders(): Promise<any[]> {
         });
         return orders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
       } catch (innerErr) {
-        console.error('[DSI Database] getAllOrders fatal error:', innerErr);
-        console.warn('[DSI Database] Deactivating faulty Firebase database client and enabling circuit breaker.');
-        isFirebaseEnabled = false;
-        db = null;
+        throw new Error(`Firebase order listing failed: ${(innerErr as Error).message || innerErr}`);
       }
     }
   }
 
-  // Graceful in-memory fallback
-  const list = [...inMemoryOrders];
-  list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  return list;
+  throw new Error('No persistent database is configured for order listing.');
 }
 
 export async function getOrderByCode(code: string): Promise<any> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   const cleanCode = code.toUpperCase().trim();
 
   // Try Supabase first if active
@@ -932,10 +783,7 @@ export async function getOrderByCode(code: string): Promise<any> {
       if (order && order.is_deleted) return null;
       return order;
     } catch (err) {
-      console.error('[DSI Database - Supabase] getOrderByCode error:', err);
-      console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
-      isSupabaseEnabled = false;
-      supabase = null;
+      throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -964,17 +812,63 @@ export async function getOrderByCode(code: string): Promise<any> {
       });
       return found;
     } catch (err) {
-      console.error('[DSI Database - Firebase] getOrderByCode error:', err);
-      console.warn('[DSI Database] Deactivating faulty Firebase database client and enabling circuit breaker.');
-      isFirebaseEnabled = false;
-      db = null;
+      throw new Error(`Firebase order lookup failed: ${(err as Error).message || err}`);
     }
   }
 
-  return inMemoryOrders.find(o => o.order_code.toUpperCase() === cleanCode && !o.is_deleted) || null;
+  throw new Error('No persistent database is configured for order lookup.');
+}
+
+export async function getOrderByTrackingToken(trackingTokenHash: string): Promise<any> {
+  await checkAndLazySeed();
+  if (isSupabaseEnabled && supabase) {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('tracking_token_hash', trackingTokenHash)
+      .eq('is_deleted', false)
+      .maybeSingle();
+    if (error) throw new Error(`Supabase tracking lookup failed: ${error.message}`);
+    return data || null;
+  }
+  if (db) {
+    const result = await getDocs(query(
+      collection(db, 'orders'),
+      where('tracking_token_hash', '==', trackingTokenHash),
+      limit(1)
+    ));
+    if (result.empty) return null;
+    const order = { id: result.docs[0].id, ...result.docs[0].data() } as any;
+    return order.is_deleted ? null : order;
+  }
+  throw new Error('No persistent database is configured for order tracking.');
+}
+
+export async function setOrderTrackingTokenHash(id: string, trackingTokenHash: string): Promise<boolean> {
+  assertPersistentDatabase();
+  if (isSupabaseEnabled && supabase) {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ tracking_token_hash: trackingTokenHash })
+      .eq('id', id)
+      .eq('is_deleted', false)
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error(`Supabase tracking token update failed: ${error.message}`);
+    return Boolean(data);
+  }
+  if (db) {
+    const orderRef = doc(db, 'orders', id);
+    const orderSnapshot = await getDoc(orderRef);
+    if (!orderSnapshot.exists() || orderSnapshot.data().is_deleted) return false;
+    await setDoc(orderRef, { tracking_token_hash: trackingTokenHash }, { merge: true });
+    return true;
+  }
+  throw new Error('No persistent database is configured for tracking-token migration.');
 }
 
 export async function getOrderById(id: string): Promise<any> {
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -985,7 +879,7 @@ export async function getOrderById(id: string): Promise<any> {
       if (error) throw error;
       return (data && data.length > 0) ? data[0] : null;
     } catch (err) {
-      console.error('[DSI Database - Supabase] getOrderById error:', err);
+      throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -998,14 +892,15 @@ export async function getOrderById(id: string): Promise<any> {
         return { id: docSnap.id, ...docSnap.data() };
       }
     } catch (err) {
-      console.error('[DSI Database - Firebase] getOrderById error:', err);
+      throw new Error(`Firebase order lookup failed: ${(err as Error).message || err}`);
     }
   }
 
-  return inMemoryOrders.find(o => o.id === id) || null;
+  throw new Error('No persistent database is configured for order lookup.');
 }
 
 export async function getTrackingHistoryForOrder(orderId: string): Promise<any[]> {
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -1018,7 +913,7 @@ export async function getTrackingHistoryForOrder(orderId: string): Promise<any[]
       if (error) throw error;
       return data || [];
     } catch (err) {
-      console.error('[DSI Database - Supabase] getTrackingHistoryForOrder error:', err);
+      throw new Error(`Supabase tracking history query failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -1047,65 +942,63 @@ export async function getTrackingHistoryForOrder(orderId: string): Promise<any[]
         });
         return history.sort((a, b) => (a.updated_at || '').localeCompare(b.updated_at || ''));
       } catch (innerErr) {
-        console.error('[DSI Database] getTrackingHistoryForOrder fatal error:', innerErr);
+        throw new Error(`Firebase tracking history query failed: ${(innerErr as Error).message || innerErr}`);
       }
     }
   }
 
-  return inMemoryTrackingHistory
-    .filter(h => h.order_id === orderId)
-    .sort((a, b) => (a.updated_at || '').localeCompare(b.updated_at || ''));
+  throw new Error('No persistent database is configured for tracking history.');
 }
 
 export async function updateOrderStatus(id: string, status: string, resi: string, notes: string): Promise<any> {
-  const updateData = { status, resi_number: resi, admin_notes: notes };
-
-  // Sync to in-memory datastore
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  if (oIdx !== -1) {
-    inMemoryOrders[oIdx] = { ...inMemoryOrders[oIdx], ...updateData };
-  }
-
-  // Try Supabase first if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('orders').update(updateData).eq('id', id);
-      if (error) throw error;
-      return { id, ...updateData };
-    } catch (err) {
-      console.error('[DSI Database - Supabase] updateOrderStatus error:', err);
-    }
+    const { data, error } = await supabase.rpc('admin_update_order_status', {
+      p_order_id: id,
+      p_status: status,
+      p_resi_number: resi,
+      p_admin_notes: notes,
+      p_updated_at: new Date().toISOString()
+    });
+    if (error) throw new Error(`Supabase status update failed: ${error.message}`);
+    return data;
   }
-
-  // Fallback to Firebase Firestore
   if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      await setDoc(docRef, updateData, { merge: true });
-      return { id, ...updateData };
-    } catch (err) {
-      console.error('[DSI Database - Firebase] updateOrderStatus error:', err);
-    }
+    const orderRef = doc(db, 'orders', id);
+    let result: any;
+    await runTransaction(db, async (transaction) => {
+      const orderSnapshot = await transaction.get(orderRef);
+      if (!orderSnapshot.exists()) throw new Error('Order not found.');
+      const order = orderSnapshot.data() as any;
+      const updateData = { status, resi_number: resi, admin_notes: notes };
+      if (order.status !== status) {
+        const historyRef = doc(db, 'tracking_history', crypto.randomUUID());
+        transaction.set(historyRef, {
+          id: historyRef.id,
+          order_id: id,
+          status,
+          updated_at: new Date().toISOString()
+        });
+      }
+      transaction.update(orderRef, updateData);
+      result = { order: { id, ...order, ...updateData }, previous_status: order.status };
+    });
+    return result;
   }
-
-  return { id, ...updateData };
+  throw new Error('No persistent database is configured for order status updates.');
 }
 
 export async function countTrackingHistory(orderId: string, status: string): Promise<number> {
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { count, error } = await supabase
-        .from('tracking_history')
-        .select('*', { count: 'exact', head: true })
-        .eq('order_id', orderId)
-        .eq('status', status);
-      
-      if (error) throw error;
-      return count || 0;
-    } catch (err) {
-      console.error('[DSI Database - Supabase] countTrackingHistory error:', err);
-    }
+    const { count, error } = await supabase
+      .from('tracking_history')
+      .select('*', { count: 'exact', head: true })
+      .eq('order_id', orderId)
+      .eq('status', status);
+    if (error) throw new Error(`Supabase tracking history count failed: ${error.message}`);
+    return count || 0;
   }
 
   // Fallback to Firebase Firestore
@@ -1119,163 +1012,101 @@ export async function countTrackingHistory(orderId: string, status: string): Pro
       const snap = await getDocs(q);
       return snap.size;
     } catch (err) {
-      console.error('[DSI Database - Firebase] countTrackingHistory error:', err);
+      throw new Error(`Firebase tracking history count failed: ${(err as Error).message || err}`);
     }
   }
 
-  return inMemoryTrackingHistory.filter(h => h.order_id === orderId && h.status === status).length;
+  throw new Error('No persistent database is configured for tracking history.');
 }
 
-export async function updateOrderPaymentReceipt(id: string, payment_receipt: string): Promise<any> {
-  const updateData = { payment_receipt };
-
-  // Sync to in-memory datastore
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  if (oIdx !== -1) {
-    inMemoryOrders[oIdx].payment_receipt = payment_receipt;
-  }
-
-  // Try Supabase first if active
+export async function updateOrderPaymentReceipt(id: string, paymentReceiptPath: string): Promise<any> {
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('orders').update(updateData).eq('id', id);
-      if (error) throw error;
-      return { id, ...updateData };
-    } catch (err) {
-      console.error('[DSI Database - Supabase] updateOrderPaymentReceipt error:', err);
-    }
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ payment_receipt_path: paymentReceiptPath })
+      .eq('id', id)
+      .eq('is_deleted', false)
+      .eq('status', 'Waiting for Payment')
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error(`Supabase receipt reference update failed: ${error.message}`);
+    return data;
   }
-
-  // Fallback to Firebase Firestore
   if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      await setDoc(docRef, updateData, { merge: true });
-      return { id, ...updateData };
-    } catch (err) {
-      console.error('[DSI Database - Firebase] updateOrderPaymentReceipt error:', err);
-    }
+    const docRef = doc(db, 'orders', id);
+    const orderSnapshot = await getDoc(docRef);
+    if (!orderSnapshot.exists() || orderSnapshot.data().is_deleted || orderSnapshot.data().status !== 'Waiting for Payment') return null;
+    await setDoc(docRef, { payment_receipt_path: paymentReceiptPath }, { merge: true });
+    return { id };
   }
-
-  return { id, ...updateData };
+  throw new Error('No persistent database is configured for payment receipt updates.');
 }
 
 export async function deleteOrder(id: string): Promise<boolean> {
-  // Sync to in-memory datastore
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  if (oIdx !== -1) {
-    inMemoryOrders[oIdx].is_deleted = true;
-  }
-
-  let supabaseSuccess = false;
-  let firebaseSuccess = false;
-
-  // Try Supabase first if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('orders').update({ is_deleted: true }).eq('id', id);
-      if (error) {
-        console.warn('[DSI Database - Supabase] deleteOrder soft-delete warn:', error);
-      } else {
-        supabaseSuccess = true;
-      }
-    } catch (err) {
-      console.error('[DSI Database - Supabase] deleteOrder soft-delete exception:', err);
-    }
+    const { data, error } = await supabase.from('orders').update({ is_deleted: true }).eq('id', id).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase order deletion failed: ${error.message}`);
+    return Boolean(data);
   }
 
-  // Fallback / sync to Firebase Firestore
   if (db) {
     try {
       const docRef = doc(db, 'orders', id);
+      if (!(await getDoc(docRef)).exists()) return false;
       await setDoc(docRef, { is_deleted: true }, { merge: true });
-      firebaseSuccess = true;
     } catch (err) {
-      console.error('[DSI Database - Firebase] deleteOrder soft-delete error:', err);
+      throw new Error(`Firebase order deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
-  return supabaseSuccess || firebaseSuccess || (!isSupabaseEnabled && !db);
+  throw new Error('No persistent database is configured for order deletion.');
 }
 
 export async function restoreOrder(id: string): Promise<boolean> {
-  // Sync to in-memory datastore
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  if (oIdx !== -1) {
-    inMemoryOrders[oIdx].is_deleted = false;
-  }
-
-  let supabaseSuccess = false;
-  let firebaseSuccess = false;
-
-  // Try Supabase first if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('orders').update({ is_deleted: false }).eq('id', id);
-      if (error) {
-        console.warn('[DSI Database - Supabase] restoreOrder warn:', error);
-      } else {
-        supabaseSuccess = true;
-      }
-    } catch (err) {
-      console.error('[DSI Database - Supabase] restoreOrder error:', err);
-    }
+    const { data, error } = await supabase.from('orders').update({ is_deleted: false }).eq('id', id).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase order restoration failed: ${error.message}`);
+    return Boolean(data);
   }
 
-  // Fallback to Firebase Firestore
   if (db) {
     try {
       const docRef = doc(db, 'orders', id);
+      if (!(await getDoc(docRef)).exists()) return false;
       await setDoc(docRef, { is_deleted: false }, { merge: true });
-      firebaseSuccess = true;
     } catch (err) {
-      console.error('[DSI Database - Firebase] restoreOrder error:', err);
+      throw new Error(`Firebase order restoration failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
-  return supabaseSuccess || firebaseSuccess || (!isSupabaseEnabled && !db);
+  throw new Error('No persistent database is configured for order restoration.');
 }
 
 export async function deleteOrderPermanently(id: string): Promise<boolean> {
-  // Sync to in-memory datastore
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  if (oIdx !== -1) {
-    inMemoryOrders.splice(oIdx, 1);
-  }
-  // also clean corresponding tracking history
-  const cleanTrack = inMemoryTrackingHistory.filter(h => h.order_id !== id);
-  inMemoryTrackingHistory.length = 0;
-  inMemoryTrackingHistory.push(...cleanTrack);
-
-  let supabaseSuccess = false;
-  let firebaseSuccess = false;
-
-  // Try Supabase first if active
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { error } = await supabase.from('orders').delete().eq('id', id);
-      if (error) {
-        console.warn('[DSI Database - Supabase] deleteOrderPermanently warn:', error);
-      } else {
-        supabaseSuccess = true;
-      }
-    } catch (err) {
-      console.error('[DSI Database - Supabase] deleteOrderPermanently exception:', err);
-    }
+    const { data, error } = await supabase.from('orders').delete().eq('id', id).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase permanent order deletion failed: ${error.message}`);
+    return Boolean(data);
   }
 
-  // Fallback / sync to Firebase Firestore
   if (db) {
     try {
       const docRef = doc(db, 'orders', id);
+      if (!(await getDoc(docRef)).exists()) return false;
       await deleteDoc(docRef);
-      firebaseSuccess = true;
     } catch (err) {
-      console.error('[DSI Database - Firebase] deleteOrderPermanently error:', err);
+      throw new Error(`Firebase permanent order deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
-  return supabaseSuccess || firebaseSuccess || (!isSupabaseEnabled && !db);
+  throw new Error('No persistent database is configured for permanent order deletion.');
 }
 
 /**
@@ -1297,10 +1128,7 @@ export async function getTestimonials(): Promise<any[]> {
       if (error) throw error;
       return data || [];
     } catch (err: any) {
-      console.error('[DSI Database - Supabase] getTestimonials error:', err.message || err);
-      console.warn('[DSI Database] Deactivating faulty Supabase database client and enabling circuit breaker.');
-      isSupabaseEnabled = false;
-      supabase = null;
+      throw new Error(`Supabase testimonials query failed: ${err.message || err}`);
     }
   }
 
@@ -1324,21 +1152,16 @@ export async function getTestimonials(): Promise<any[]> {
         });
         return testimonials.sort((a, b) => (a.customer_name || '').localeCompare(b.customer_name || ''));
       } catch (innerErr: any) {
-        console.error('[DSI Database] getTestimonials fatal error:', innerErr.message || innerErr);
-        console.warn('[DSI Database] Deactivating faulty Firebase database client and enabling circuit breaker.');
-        isFirebaseEnabled = false;
-        db = null;
+        throw new Error(`Firebase testimonials query failed: ${innerErr.message || innerErr}`);
       }
     }
   }
 
-  // Graceful in-memory fallback
-  const list = [...inMemoryTestimonials];
-  list.sort((a,b) => (a.customer_name || '').localeCompare(b.customer_name || ''));
-  return list;
+  throw new Error('No persistent database is configured for testimonials.');
 }
 
 export async function createTestimonial(t: { customer_name: string; review: string; rating: number; image: string }): Promise<any> {
+  assertPersistentDatabase();
   const id = 'testi-' + Date.now();
   const tData = {
     id,
@@ -1348,9 +1171,6 @@ export async function createTestimonial(t: { customer_name: string; review: stri
     image: t.image
   };
 
-  // Sync to in-memory datastore
-  inMemoryTestimonials.push(tData);
-
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -1358,7 +1178,7 @@ export async function createTestimonial(t: { customer_name: string; review: stri
       if (error) throw error;
       return tData;
     } catch (err) {
-      console.error('[DSI Database - Supabase] createTestimonial error:', err);
+      throw new Error(`Supabase testimonial creation failed: ${(err as Error).message || err}`);
     }
   }
 
@@ -1369,31 +1189,25 @@ export async function createTestimonial(t: { customer_name: string; review: stri
       await setDoc(docRef, tData);
       return tData;
     } catch (err) {
-      console.error('[DSI Database - Firebase] createTestimonial error:', err);
+      throw new Error(`Firebase testimonial creation failed: ${(err as Error).message || err}`);
     }
   }
 
-  return tData;
+  throw new Error('No persistent database is configured for testimonial creation.');
 }
 
 export async function deleteTestimonial(id: string): Promise<boolean> {
-  // Sync to in-memory datastore
-  const index = inMemoryTestimonials.findIndex(item => item.id === id);
-  if (index !== -1) {
-    inMemoryTestimonials.splice(index, 1);
-  }
-
-  let success = false;
+  assertPersistentDatabase();
 
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
       const { error } = await supabase.from('testimonials').delete().eq('id', id);
       if (error) throw error;
-      success = true;
     } catch (err) {
-      console.error('[DSI Database - Supabase] deleteTestimonial error:', err);
+      throw new Error(`Supabase testimonial deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
   // Fallback to Firebase Firestore
@@ -1401,37 +1215,21 @@ export async function deleteTestimonial(id: string): Promise<boolean> {
     try {
       const docRef = doc(db, 'testimonials', id);
       await deleteDoc(docRef);
-      success = true;
     } catch (err) {
-      console.error('[DSI Database - Firebase] deleteTestimonial error:', err);
+      throw new Error(`Firebase testimonial deletion failed: ${(err as Error).message || err}`);
     }
+    return true;
   }
 
-  return success || (!isSupabaseEnabled && !db);
+  throw new Error('No persistent database is configured for testimonial deletion.');
 }
 
 /**
- * HELPER TO CLEAR FIRESTORE COLLECTION
- */
-async function clearFirestoreCollection(collectionName: string) {
-  if (!db) return;
-  try {
-    const colRef = collection(db, collectionName);
-    const snap = await getDocs(colRef);
-    for (const docCheck of snap.docs) {
-      await deleteDoc(doc(db, collectionName, docCheck.id));
-    }
-    console.log(`[DSI Database - Firebase] Cleared collection: ${collectionName}`);
-  } catch (err: any) {
-    console.error(`[DSI Database - Firebase] Error clearing collection ${collectionName}:`, err.message || err);
-  }
-}
-
-/**
- * AUTO SEED DATABASE (Both Supabase and Firebase if empty or forced reset)
+ * Additive catalog seeding only; customer orders and administrator records are never seeded or reset.
  */
 export async function autoSeedSupabase(force = false) {
-  console.log(`[DSI Database] Menguji apakah database cloud memerlukan seeding otomatis (force=${force})... 🚀`);
+  assertPersistentDatabase();
+  console.log(`[DSI Database] Safe additive seed requested (force=${force}); existing records will be preserved.`);
   
   // If we have configurations, temporarily assume enabled to perform active verification query
   if (hasSupabaseConfig && supabase) {
@@ -1442,39 +1240,21 @@ export async function autoSeedSupabase(force = false) {
   if (isSupabaseEnabled && supabase) {
     try {
       if (force) {
-        console.log('[DSI Database] Force parameter detected! Clearing old data in Supabase tables...');
-        await supabase.from('admins').delete().neq('id', 'non-existent');
-        await supabase.from('products').delete().neq('id', 'non-existent');
-        await supabase.from('orders').delete().neq('id', 'non-existent');
-        await supabase.from('tracking_history').delete().neq('id', 'non-existent');
-        await supabase.from('testimonials').delete().neq('id', 'non-existent');
+        console.warn('[DSI Database] Destructive force seeding is disabled; existing database records will be preserved.');
       }
 
       console.log('[DSI Database] Mengecek status seed di Supabase...');
       
       // Test basic connection using admins check
-      const { data: adminSnap, error: adminErr } = await supabase.from('admins').select('id').limit(1);
+      const { error: adminErr } = await supabase.from('admins').select('id').limit(1);
       if (adminErr) {
-        console.warn('[DSI Database] Supabase connection failed or tables do not exist. Bypassing Supabase and falling back to Firebase Firestore:', adminErr.message || adminErr);
-        isSupabaseEnabled = false;
+        throw new Error(`Supabase seed check failed: ${adminErr.message || adminErr}`);
       } else {
         console.log('[DSI Database] Koneksi Supabase sehat. Memproses seeding individual...');
         
-        // A. Seed admins if empty
-        const isFreshAdmins = (!adminSnap || adminSnap.length === 0) || force;
-        if (isFreshAdmins) {
-          console.log('[DSI Database] Melakukan seed data admin awal di Supabase...');
-          const { error } = await supabase.from('admins').insert([
-            { id: 'admin-dony', username: 'Dony', password_hash: hashPassword('JastipDesiRistanti123') },
-            { id: 'admin-desi', username: 'Desi', password_hash: hashPassword('JastipDesiRistanti123') },
-            { id: 'admin-rori', username: 'Rori', password_hash: hashPassword('JastipDesiRistanti123') }
-          ]);
-          if (error) throw error;
-        }
-
-        // B. Seed products if empty
+        // Seed catalog only when the configured catalog is empty.
         const { data: prodSnap } = await supabase.from('products').select('id').limit(1);
-        const isFreshProducts = (!prodSnap || prodSnap.length === 0) || force;
+        const isFreshProducts = (!prodSnap || prodSnap.length === 0);
         if (isFreshProducts) {
           console.log('[DSI Database] Melakukan seed data katalog jastip awal di Supabase...');
           const seedProducts = [
@@ -1537,78 +1317,24 @@ export async function autoSeedSupabase(force = false) {
           if (error) throw error;
         }
 
-        // C. Seed orders + tracking history if empty
-        const { data: orderSnap } = await supabase.from('orders').select('id').limit(1);
-        const isFreshOrders = (!orderSnap || orderSnap.length === 0) || force;
-        if (isFreshOrders) {
-          console.log('[DSI Database] Melakukan seed data pesanan awal di Supabase...');
-          const orderId = 'order-initial-01';
-          const initialOrder = {
-            id: orderId,
-            order_code: 'BYDSI-0001',
-            customer_name: 'Budi Santoso',
-            whatsapp: '6281234567890',
-            product: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-            quantity: 1,
-            notes: 'Kado ultah adik, tolong dibungkus rapi aman!',
-            total_price: 1150000,
-            status: 'In Transit',
-            created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
-          };
-          const { error: orderErr } = await supabase.from('orders').insert(initialOrder);
-          if (orderErr) throw orderErr;
-
-          const trackingHistory = [
-            { id: 'track-01', order_id: orderId, status: 'Waiting for Payment', updated_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString() },
-            { id: 'track-02', order_id: orderId, status: 'Paid', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000 - 4 * 60 * 60 * 1000).toISOString() },
-            { id: 'track-03', order_id: orderId, status: 'Ordered', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString() },
-            { id: 'track-04', order_id: orderId, status: 'In Transit', updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString() }
-          ];
-          const { error: trackErr } = await supabase.from('tracking_history').insert(trackingHistory);
-          if (trackErr) throw trackErr;
-        }
-
         console.log('[DSI Database] Proses seeding Supabase selesai dengan aman! 🎆');
       }
     } catch (err: any) {
-      console.error('[DSI Database] Seeding Supabase gagal:', err.message || err);
+      throw new Error(`Supabase seeding failed: ${err.message || err}`);
     }
   }
 
   // 2. Seed Firebase Firestore if active & empty
-  if (db) {
+  if (db && !supabaseConfigured) {
     try {
       if (force) {
-        console.log('[DSI Database] Force parameter detected! Clearing old data in Firebase Firestore collections...');
-        await clearFirestoreCollection('admins');
-        await clearFirestoreCollection('products');
-        await clearFirestoreCollection('orders');
-        await clearFirestoreCollection('tracking_history');
-        await clearFirestoreCollection('testimonials');
+        console.warn('[DSI Database] Destructive force seeding is disabled; existing database records will be preserved.');
       }
 
-      // A. Seed admins if empty
-      const adminRef = collection(db, 'admins');
-      const adminSnap = await getDocs(query(adminRef, limit(1)));
-      const isFreshFirebase = adminSnap.empty || force;
-
-      if (isFreshFirebase) {
-        console.log('[DSI Database] Basis data Firebase Firestore baru terdeteksi! Mengunggah data awal...');
-        console.log('[DSI Database] Melakukan seed data admin awal di Firebase Firestore...');
-        const targetAdmins = [
-          { id: 'admin-dony', username: 'Dony', password_hash: hashPassword('JastipDesiRistanti123') },
-          { id: 'admin-desi', username: 'Desi', password_hash: hashPassword('JastipDesiRistanti123') },
-          { id: 'admin-rori', username: 'Rori', password_hash: hashPassword('JastipDesiRistanti123') }
-        ];
-        for (const a of targetAdmins) {
-          await setDoc(doc(db, 'admins', a.id), a);
-        }
-      }
-
-      // B. Seed products if empty
+      // Seed catalog only when the configured catalog is empty.
       const productRef = collection(db, 'products');
       const productSnap = await getDocs(query(productRef, limit(1)));
-      const isFreshProducts = productSnap.empty || force;
+      const isFreshProducts = productSnap.empty;
 
       if (isFreshProducts) {
         console.log('[DSI Database] Melakukan seed data katalog jastip awal di Firebase Firestore...');
@@ -1673,42 +1399,9 @@ export async function autoSeedSupabase(force = false) {
         }
       }
 
-      // C. Seed initial order if empty
-      const orderRef = collection(db, 'orders');
-      const orderSnap = await getDocs(query(orderRef, limit(1)));
-      const isFreshOrders = orderSnap.empty || force;
-
-      if (isFreshOrders) {
-        console.log('[DSI Database] Melakukan seed data pesanan awal di Firebase Firestore...');
-        const orderId = 'order-initial-01';
-        const initialOrder = {
-          id: orderId,
-          order_code: 'BYDSI-0001',
-          customer_name: 'Budi Santoso',
-          whatsapp: '6281234567890',
-          product: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-          quantity: 1,
-          notes: 'Kado ultah adik, tolong dibungkus rapi aman!',
-          total_price: 1150000,
-          status: 'In Transit',
-          created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
-        };
-        await setDoc(doc(db, 'orders', orderId), initialOrder);
-
-        const tracking_history = [
-          { id: 'track-01', order_id: orderId, status: 'Waiting for Payment', updated_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString() },
-          { id: 'track-02', order_id: orderId, status: 'Paid', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000 - 4 * 60 * 60 * 1000).toISOString() },
-          { id: 'track-03', order_id: orderId, status: 'Ordered', updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString() },
-          { id: 'track-04', order_id: orderId, status: 'In Transit', updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString() }
-        ];
-        for (const tracker of tracking_history) {
-          await setDoc(doc(db, 'tracking_history', tracker.id), tracker);
-        }
-      }
-
       console.log('[DSI Database] Proses pengecekan & seeding Firebase selesai dengan aman! Cloud NoSQL database siap pakai penuh.');
     } catch (err: any) {
-      console.error('[DSI Database] Seeding database Firebase Firestore gagal:', err.message || err);
+      throw new Error(`Firebase seeding failed: ${err.message || err}`);
     }
   }
 }
@@ -1721,7 +1414,7 @@ export async function getDbDiagnostics() {
     isSupabaseEnabled,
     isFirebaseEnabled,
     supabaseUrlConfigured: !!supabaseUrl,
-    supabaseAnonKeyConfigured: !!supabaseKey,
+    supabaseServiceRoleKeyConfigured: !!supabaseKey,
     fallbackToSqlite: false,
     isVercel: !!process.env.VERCEL,
     supabaseConnectionStatus: 'connected_and_healthy',
@@ -1731,7 +1424,7 @@ export async function getDbDiagnostics() {
   };
 
   const hasConfig = !!(supabaseUrl && supabaseKey && supabase);
-  if (hasConfig) {
+  if (supabaseConfigured && hasConfig) {
     try {
       const { data, error } = await supabase.from('products').select('id').limit(1);
       if (error) throw error;
@@ -1741,11 +1434,11 @@ export async function getDbDiagnostics() {
     } catch (err: any) {
       result.supabaseConnectionStatus = 'error';
       result.supabaseError = err?.message || String(err);
-      isSupabaseEnabled = false; // Auto fallback: disable if check query fails
+      if (!hasSupabaseConfig) isSupabaseEnabled = false;
     }
     // Update the returned state to reflect verified health
     result.isSupabaseEnabled = isSupabaseEnabled;
-  } else if (db) {
+  } else if (!supabaseConfigured && db) {
     try {
       const snap = await getDocs(collection(db, 'products'));
       result.supabaseConnectionStatus = 'connected_and_healthy';
@@ -1754,6 +1447,9 @@ export async function getDbDiagnostics() {
       result.supabaseConnectionStatus = 'error';
       result.supabaseError = err?.message || String(err);
     }
+  } else if (supabaseConfigured) {
+    result.supabaseConnectionStatus = 'error';
+    result.supabaseError = 'Configured Supabase is unavailable.';
   } else {
     result.supabaseConnectionStatus = 'disabled';
   }
@@ -1926,69 +1622,56 @@ export async function getSalesStats(): Promise<any> {
 }
 
 export async function addOrderNotificationLog(id: string, logMessage: string): Promise<string[]> {
+  assertPersistentDatabase();
   const timestamp = new Date().toISOString();
   const formattedLog = `[${timestamp}] ${logMessage}`;
 
-  // 1. Sync in-memory
-  const oIdx = inMemoryOrders.findIndex(item => item.id === id);
-  let currentLogs: string[] = [];
-  if (oIdx !== -1) {
-    if (!inMemoryOrders[oIdx].notifications_log) {
-      inMemoryOrders[oIdx].notifications_log = [];
-    }
-    inMemoryOrders[oIdx].notifications_log.push(formattedLog);
-    currentLogs = inMemoryOrders[oIdx].notifications_log;
-  }
-
-  // 2. Try Supabase
   if (isSupabaseEnabled && supabase) {
-    try {
-      const { data, error: fetchErr } = await supabase.from('orders').select('notifications_log').eq('id', id);
-      let dbLogs: string[] = [];
-      if (!fetchErr && data && data.length > 0) {
-        const rawLogs = data[0].notifications_log;
-        if (rawLogs) {
-          try {
-            dbLogs = Array.isArray(rawLogs) ? rawLogs : JSON.parse(rawLogs);
-          } catch {
-            dbLogs = typeof rawLogs === 'string' ? rawLogs.split('\n').filter(Boolean) : [];
-          }
-        }
+    const { data, error: fetchError } = await supabase
+      .from('orders')
+      .select('notifications_log')
+      .eq('id', id)
+      .maybeSingle();
+    if (fetchError) throw new Error(`Supabase notification log lookup failed: ${fetchError.message}`);
+    if (!data) throw new Error('Order not found while recording notification status.');
+
+    const rawLogs = data.notifications_log;
+    let logs: string[] = [];
+    if (Array.isArray(rawLogs)) {
+      logs = rawLogs;
+    } else if (typeof rawLogs === 'string' && rawLogs) {
+      try {
+        const parsed = JSON.parse(rawLogs);
+        logs = Array.isArray(parsed) ? parsed : rawLogs.split('\n').filter(Boolean);
+      } catch {
+        logs = rawLogs.split('\n').filter(Boolean);
       }
-      dbLogs.push(formattedLog);
-      currentLogs = dbLogs;
-      
-      const { error } = await supabase.from('orders').update({ notifications_log: JSON.stringify(currentLogs) }).eq('id', id);
-      if (error) {
-        const { error: arrayError } = await supabase.from('orders').update({ notifications_log: currentLogs }).eq('id', id);
-        if (arrayError) throw arrayError;
-      }
-    } catch (err: any) {
-      console.error('[DSI Database - Supabase] addOrderNotificationLog error (ignoring if column missing):', err.message || err);
     }
+    logs.push(formattedLog);
+    const { error } = await supabase.from('orders').update({ notifications_log: logs }).eq('id', id);
+    if (error) throw new Error(`Supabase notification log update failed: ${error.message}`);
+    return logs;
   }
 
-  // 3. Fallback to Firebase
   if (db) {
     try {
       const docRef = doc(db, 'orders', id);
       const snap = await getDoc(docRef);
+      if (!snap.exists()) throw new Error('Order not found while recording notification status.');
       let firestoreLogs: string[] = [];
-      if (snap.exists()) {
-        const d = snap.data();
-        if (d && Array.isArray(d.notifications_log)) {
-          firestoreLogs = d.notifications_log;
-        }
+      const d = snap.data();
+      if (d && Array.isArray(d.notifications_log)) {
+        firestoreLogs = d.notifications_log;
       }
       firestoreLogs.push(formattedLog);
-      currentLogs = firestoreLogs;
       await setDoc(docRef, { notifications_log: firestoreLogs }, { merge: true });
+      return firestoreLogs;
     } catch (err) {
-      console.error('[DSI Database - Firebase] addOrderNotificationLog error:', err);
+      throw new Error(`Firebase notification log update failed: ${(err as Error).message || err}`);
     }
   }
 
-  return currentLogs;
+  throw new Error('No persistent database is configured for notification logging.');
 }
 
 // Database is lazily seeded during the first checkAndLazySeed call

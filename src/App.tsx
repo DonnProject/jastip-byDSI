@@ -19,7 +19,11 @@ import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
   const initialTrackCode = typeof window !== 'undefined'
-    ? (new URLSearchParams(window.location.search).get('track') || '').trim().toUpperCase()
+    ? (
+      new URLSearchParams(window.location.hash.slice(1)).get('track') ||
+      new URLSearchParams(window.location.search).get('track') ||
+      ''
+    ).trim()
     : '';
   const [appLoading, setAppLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'home' | 'products' | 'track' | 'testimonials' | 'contact' | 'admin' | 'checkout'>(

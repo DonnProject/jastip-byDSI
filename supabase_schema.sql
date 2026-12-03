@@ -7,13 +7,12 @@
 -- 3. Click "New Query" -> Paste this entire script.
 -- 4. Click "Run" (button in bottom-right/top-right).
 --
--- This script is completely safe: it supports clean cold-starts, re-runs, and 
--- automatically disables Row Level Security (RLS) so that your deployed web application 
--- can immediately fetch the catalog, reviews, and tracking history with NO "blank screen" bugs!
+-- Safe, additive schema setup. Back up the project before applying schema changes.
+-- Server API access requires SUPABASE_SERVICE_ROLE_KEY; never expose it to the browser.
 -- =========================================================================
 
 -- =========================================================================
--- [OPTIONAL] CLEAN RESET (RECOMENDED FOR FRESH DEPLOYMENTS TO MATCH AI STUDIO)
+-- [DO NOT RUN] Destructive reset examples. Keep disabled; this script never drops customer data.
 -- =========================================================================
 -- If you want to wipe any old, corrupted tables and start fresh, remove the dashes (--)
 -- from the lines below before running:
@@ -61,6 +60,8 @@ CREATE TABLE IF NOT EXISTS public.orders (
   status TEXT NOT NULL,
   created_at TEXT NOT NULL,
   payment_receipt TEXT,
+  payment_receipt_path TEXT,
+  tracking_token_hash TEXT UNIQUE,
   resi_number TEXT,
   admin_notes TEXT,
   notifications_log JSONB DEFAULT '[]'::jsonb,
@@ -70,6 +71,14 @@ CREATE TABLE IF NOT EXISTS public.orders (
 -- Ensure optional notification columns exist on pre-existing deployments
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_email TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS notifications_log JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS payment_receipt_path TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tracking_token_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_tracking_token_hash_key
+  ON public.orders (tracking_token_hash) WHERE tracking_token_hash IS NOT NULL;
+UPDATE public.orders
+SET payment_receipt_path = substring(payment_receipt FROM '/storage/v1/object/public/payment-receipts/([^?]+)')
+WHERE payment_receipt_path IS NULL
+  AND payment_receipt ~ '/storage/v1/object/public/payment-receipts/';
 
 -- 4. Create 'tracking_history' table
 CREATE TABLE IF NOT EXISTS public.tracking_history (
@@ -89,63 +98,34 @@ CREATE TABLE IF NOT EXISTS public.testimonials (
 );
 
 
--- =========================================================================
--- [PART B] STICKY BUG FIX: DISABLE RLS & CREATE ALL-PERMISSIVE POLICIES
--- =========================================================================
--- By default, Supabase activates Row Level Security (RLS) on newly created tables,
--- which silently blocks all SELECT and INSERT queries (returning empty arrays or unauthorized errors) 
--- unless policies are configured. 
---
--- Running these lines does TWO things to guarantee your app works flawlessly:
--- 1. Attempts to disable RLS on all tables.
--- 2. In case your Supabase project forces RLS to remain enabled, we explicitly ENABLE RLS 
---    and establish "Permit all" policies for every table, so that all read, insert, update, 
---    and delete queries from your frontend and backend anon keys work with NO authorization issues!
-
--- Attempt to disable RLS first
-ALTER TABLE public.admins DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.products DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.orders DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.tracking_history DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.testimonials DISABLE ROW LEVEL SECURITY;
-
--- Explicitly enable RLS and apply "Permit all" policies (Double-protection fallback)
+-- API access is server-side only. RLS stays enabled with no anon/authenticated policies.
+-- The server uses the service-role key and enforces admin/customer authorization.
 ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tracking_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.testimonials ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "Permit all admins" ON public.admins;
-CREATE POLICY "Permit all admins" ON public.admins FOR ALL TO public USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Permit all products" ON public.products;
-CREATE POLICY "Permit all products" ON public.products FOR ALL TO public USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Permit all orders" ON public.orders;
-CREATE POLICY "Permit all orders" ON public.orders FOR ALL TO public USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Permit all tracking" ON public.tracking_history;
-CREATE POLICY "Permit all tracking" ON public.tracking_history FOR ALL TO public USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Permit all testimonials" ON public.testimonials;
-CREATE POLICY "Permit all testimonials" ON public.testimonials FOR ALL TO public USING (true) WITH CHECK (true);
+DO $$
+DECLARE
+  table_policy RECORD;
+BEGIN
+  FOR table_policy IN
+    SELECT tablename, policyname
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('admins', 'products', 'orders', 'tracking_history', 'testimonials')
+  LOOP
+    EXECUTE format('DROP POLICY %I ON public.%I', table_policy.policyname, table_policy.tablename);
+  END LOOP;
+END $$;
 
 
 -- =========================================================================
 -- [PART C] INITIAL DATA SEEDING (ON CONFLICT DO NOTHING TO PREVENT DUPLICATES)
 -- =========================================================================
 
--- 1. Seed Main Administrators (Default Password: JastipDesiRistanti123)
--- Authenticated via secure bcrypt algorithm matching your AI Studio server config.
-INSERT INTO public.admins (id, username, password_hash)
-VALUES 
-  ('admin-dony', 'Dony', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6'),
-  ('admin-desi', 'Desi', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6'),
-  ('admin-rori', 'Rori', '$2b$10$x3i2pKBda0pWtDF6xollC.SeDHUbiUfYkV5TP/CCC/nXy/0ifJci6')
-ON CONFLICT (username) DO NOTHING;
-
--- 2. Seed Premium Curated Product Catalog
+-- Seed catalog only. Administrator accounts must be created with unique credentials.
 INSERT INTO public.products (id, name, category, description, price, stock, image)
 VALUES
   ('prod-001', 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink', 'Stanley', 'The iconic Stanley Quencher in a stunning, bright pastel matte pink finish. Your perfect companion for premium all-day hydration. Comes with the modern FlowState™ 3-way lid.', 1150000, 12, '/pastel_pink_tumbler.png'),
@@ -156,37 +136,152 @@ VALUES
   ('prod-006', 'Rose Gold Metallic Stanley Accessory Charm Set', 'Tumbler Accessories', 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom blossom.', 180000, 15, '/rose_gold_charms.png')
 ON CONFLICT (id) DO NOTHING;
 
--- 3. Seed Live Simulation Order
-INSERT INTO public.orders (id, order_code, customer_name, whatsapp, product, quantity, notes, total_price, status, created_at, payment_receipt, resi_number, admin_notes, is_deleted)
-VALUES
-  ('order-initial-01', 'BYDSI-0001', 'Budi Santoso', '6281234567890', 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink', 1, 'Kado ultah adik, tolong dibungkus rapi aman!', 1150000, 'In Transit', '2026-06-20T12:00:00.000Z', NULL, 'RESI-DSI-8891', 'Sudah dibungkus kado premium pink', FALSE)
-ON CONFLICT (id) DO NOTHING;
-
--- 5. Seed Tracking History for the Order
-INSERT INTO public.tracking_history (id, order_id, status, updated_at)
-VALUES
-  ('track-01', 'order-initial-01', 'Waiting for Payment', '2026-06-20T12:00:00.000Z'),
-  ('track-02', 'order-initial-01', 'Paid', '2026-06-20T15:30:00.000Z'),
-  ('track-03', 'order-initial-01', 'Ordered', '2026-06-21T09:00:00.000Z'),
-  ('track-04', 'order-initial-01', 'In Transit', '2026-06-22T10:15:00.000Z')
-ON CONFLICT (id) DO NOTHING;
-
-
 -- =========================================================================
--- [PART D] STORAGE BUCKETS SETUP & RLS POLICIES FOR PAYMENT RECEIPTS
+-- [PART D] PRIVATE PAYMENT RECEIPTS STORAGE
 -- =========================================================================
--- Create a public bucket for payment-receipts if it does not exist.
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('payment-receipts', 'payment-receipts', true)
-ON CONFLICT (id) DO NOTHING;
+VALUES ('payment-receipts', 'payment-receipts', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
 
--- Policies for the 'payment-receipts' bucket
 DROP POLICY IF EXISTS "Allow public read access" ON storage.objects;
-CREATE POLICY "Allow public read access" ON storage.objects
-  FOR SELECT TO public USING (bucket_id = 'payment-receipts');
-
 DROP POLICY IF EXISTS "Allow public upload access" ON storage.objects;
-CREATE POLICY "Allow public upload access" ON storage.objects
-  FOR INSERT TO public WITH CHECK (bucket_id = 'payment-receipts');
+DROP POLICY IF EXISTS "Public read payment receipts" ON storage.objects;
+DROP POLICY IF EXISTS "Public upload payment receipts" ON storage.objects;
+
+DO $$
+DECLARE
+  receipt_policy RECORD;
+BEGIN
+  FOR receipt_policy IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'storage'
+      AND tablename = 'objects'
+      AND (COALESCE(qual, '') || COALESCE(with_check, '')) ILIKE '%payment-receipts%'
+  LOOP
+    EXECUTE format('DROP POLICY %I ON storage.objects', receipt_policy.policyname);
+  END LOOP;
+END $$;
+
+-- Safe migration for existing order codes and atomic stock/order creation.
+CREATE SEQUENCE IF NOT EXISTS public.orders_order_code_seq;
+SELECT setval(
+  'public.orders_order_code_seq',
+  GREATEST(COALESCE((
+    SELECT MAX((regexp_match(order_code, '^BYDSI-([0-9]+)$'))[1]::BIGINT)
+    FROM public.orders
+  ), 0) + 1, 1),
+  false
+);
+
+CREATE OR REPLACE FUNCTION public.create_order_atomic(
+  p_customer_name TEXT,
+  p_whatsapp TEXT,
+  p_customer_email TEXT,
+  p_product_id TEXT,
+  p_quantity INTEGER,
+  p_notes TEXT,
+  p_tracking_token_hash TEXT,
+  p_created_at TEXT
+)
+RETURNS public.orders
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  selected_product public.products%ROWTYPE;
+  created_order public.orders%ROWTYPE;
+BEGIN
+  SELECT * INTO selected_product
+  FROM public.products
+  WHERE id = p_product_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Produk tidak ditemukan.';
+  END IF;
+  IF p_quantity <= 0 OR selected_product.stock < p_quantity THEN
+    RAISE EXCEPTION 'Stok produk tidak mencukupi.';
+  END IF;
+
+  UPDATE public.products
+  SET stock = stock - p_quantity
+  WHERE id = p_product_id;
+
+  INSERT INTO public.orders (
+    id, order_code, customer_name, whatsapp, customer_email, product,
+    quantity, notes, total_price, status, created_at, is_deleted,
+    payment_receipt_path, tracking_token_hash
+  ) VALUES (
+    gen_random_uuid()::TEXT,
+    'BYDSI-' || lpad(nextval('public.orders_order_code_seq')::TEXT, 4, '0'),
+    p_customer_name, p_whatsapp, NULLIF(p_customer_email, ''),
+    selected_product.name, p_quantity, COALESCE(p_notes, ''),
+    selected_product.price * p_quantity, 'Waiting for Payment',
+    COALESCE(p_created_at, now()::TEXT), false, NULL, p_tracking_token_hash
+  )
+  RETURNING * INTO created_order;
+
+  INSERT INTO public.tracking_history (id, order_id, status, updated_at)
+  VALUES (
+    gen_random_uuid()::TEXT,
+    created_order.id,
+    created_order.status,
+    created_order.created_at
+  );
+  RETURN created_order;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_update_order_status(
+  p_order_id TEXT,
+  p_status TEXT,
+  p_resi_number TEXT,
+  p_admin_notes TEXT,
+  p_updated_at TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  updated_order public.orders%ROWTYPE;
+  previous_status TEXT;
+BEGIN
+  SELECT * INTO updated_order
+  FROM public.orders
+  WHERE id = p_order_id AND COALESCE(is_deleted, false) = false
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  previous_status := updated_order.status;
+  UPDATE public.orders
+  SET status = p_status,
+      resi_number = COALESCE(p_resi_number, ''),
+      admin_notes = COALESCE(p_admin_notes, '')
+  WHERE id = p_order_id
+  RETURNING * INTO updated_order;
+
+  IF previous_status IS DISTINCT FROM p_status THEN
+    INSERT INTO public.tracking_history (id, order_id, status, updated_at)
+    VALUES (gen_random_uuid()::TEXT, p_order_id, p_status, p_updated_at);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'order', to_jsonb(updated_order),
+    'previous_status', previous_status
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_order_atomic(TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.admin_update_order_status(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_order_atomic(TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_update_order_status(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
 
 

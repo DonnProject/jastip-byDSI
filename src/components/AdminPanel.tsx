@@ -15,6 +15,7 @@ import {
   PieChart, Pie, Cell, Legend, LineChart, Line
 } from 'recharts';
 import { Product, Order, Testimonial, TrackingStatus, SalesStat, CategoryType, categoryLabels, statusLabels } from '../types';
+import { PAYMENT_DETAILS } from '../../shared/payment';
 
 interface AdminPanelProps {
   token: string;
@@ -64,20 +65,20 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
   const handleForceDbSync = () => {
     requestConfirmation(
-      'Paksa Sinkronisasi Catalog',
-      'PERINGATAN: Tindakan ini akan menghapus semua ulasan, katalog produk lama, pesanan jastip, dan riwayat pelacakan di database cloud, lalu menggantinya dengan katalog default AI Studio. Lanjutkan?',
+      'Sinkronisasi Katalog Aman',
+      'Sinkronisasi ini hanya menambahkan katalog bila database masih kosong. Data pesanan, ulasan, dan akun admin yang sudah ada tidak akan dihapus atau diganti.',
       async () => {
         setSyncingDb(true);
         setSyncSuccessMsg(null);
         setErrorMsg(null);
 
         try {
-          const res = await fetch('/api/db-seed?force=true', {
+          const res = await fetch('/api/db-seed', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ force: true }),
+            body: JSON.stringify({}),
             credentials: 'include'
           });
 
@@ -86,7 +87,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             throw new Error(resData.error || 'Server error during synchronization.');
           }
 
-          setSyncSuccessMsg('Sukses! Database cloud Anda telah dibersihkan dan diselaraskan penuh sesuai data catalog kode default AI Studio.');
+          setSyncSuccessMsg('Sinkronisasi aman selesai. Data yang sudah ada tetap dipertahankan.');
           await loadAllData(false);
         } catch (err: any) {
           setErrorMsg(err.message || 'Gagal melakukan sinkronisasi database.');
@@ -113,6 +114,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   // 4 Premium Power Features States
   const [receiptLightbox, setReceiptLightbox] = useState<string | null>(null);
   const [receiptLightboxOrder, setReceiptLightboxOrder] = useState<Order | null>(null);
+  const [issuedTrackingLink, setIssuedTrackingLink] = useState<string | null>(null);
   
   // Detailed Status Form States (for custom notes and tracking numbers)
   const [detailedStatusOrder, setDetailedStatusOrder] = useState<Order | null>(null);
@@ -196,6 +198,28 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     setTimeout(() => setCopiedOrderId(null), 2500);
   };
 
+  const handleIssueTrackingToken = (order: Order) => {
+    requestConfirmation(
+      'Terbitkan Ulang Token Pelacakan',
+      'Token lama untuk pesanan ini akan langsung tidak berlaku. Kirim token baru hanya melalui kanal pribadi kepada pelanggan.',
+      async () => {
+        setErrorMsg(null);
+        try {
+          const res = await fetch(`/api/orders/${order.id}/tracking-token`, {
+            method: 'POST',
+            credentials: 'include'
+          });
+          const data = await readJsonSafe(res);
+          if (!res.ok) throw new Error(data?.error || 'Gagal menerbitkan token pelacakan.');
+          setIssuedTrackingLink(`${window.location.origin}/#track=${encodeURIComponent(data.tracking_token)}`);
+        } catch (err: any) {
+          setErrorMsg(err.message || 'Gagal menerbitkan token pelacakan.');
+        }
+      },
+      { confirmText: 'Terbitkan Token Baru', theme: 'slate' }
+    );
+  };
+
   const headers = {
     'Content-Type': 'application/json'
   };
@@ -206,6 +230,19 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
       return rawText ? JSON.parse(rawText) : null;
     } catch {
       throw new Error(`Server error (${res.status}): ${rawText.slice(0, 140) || 'Respons bukan JSON'}`);
+    }
+  };
+
+  const handleOpenReceipt = async (order: Order) => {
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/receipt`, { credentials: 'include' });
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(data?.error || 'Gagal membuka bukti pembayaran.');
+      setReceiptLightbox(data.signed_url);
+      setReceiptLightboxOrder(order);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Gagal membuka bukti pembayaran.');
     }
   };
 
@@ -1479,7 +1516,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               type="button"
                               onClick={() => handleCopyOrderCode(o.id, o.order_code)}
                               className="p-1 text-slate-400 hover:text-pink-500 rounded-md transition-all cursor-pointer"
-                              title="Salin Kode Lacak"
+                              title="Salin referensi pesanan"
                             >
                               {copiedOrderId === o.id ? (
                                 <Check className="w-3 h-3 text-emerald-500" />
@@ -1506,8 +1543,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                                 id={`view-receipt-${o.id}`}
                                 type="button"
                                 onClick={() => {
-                                  setReceiptLightbox(o.payment_receipt);
-                                  setReceiptLightboxOrder(o);
+                                  void handleOpenReceipt(o);
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-100 rounded-full transition-all font-semibold text-[10px] cursor-pointer"
                               >
@@ -1642,6 +1678,15 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               className="w-full flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all shadow-2xs cursor-pointer active:scale-98"
                             >
                               <MessageSquare className="w-3.5 h-3.5" /> Notifikasi WhatsApp
+                            </button>
+
+                            <button
+                              id={`issue-tracking-token-btn-${o.id}`}
+                              type="button"
+                              onClick={() => handleIssueTrackingToken(o)}
+                              className="w-full flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-100 rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider transition-all cursor-pointer active:scale-98"
+                            >
+                              <Copy className="w-3.5 h-3.5" /> Terbitkan Token Lacak
                             </button>
 
                             <button
@@ -1982,7 +2027,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="wa-tpl-1"
                   type="button"
                   onClick={() => {
-                    let text = `Halo Kak ${waModalOrder.customer_name}! Terima kasih telah melakukan Pre-Order di Jastip byDSI Sourcing Hub 💖. Pesanan Tumbler "${waModalOrder.product}" (Jumlah: ${waModalOrder.quantity} pcs) dengan rincian total Rp ${waModalOrder.total_price.toLocaleString('id-ID')} saat ini berstatus: MENUNGGU PEMBAYARAN.\n\nSilakan lakukan transfer ke rekening resmi kami berikut:\n\n🏦 BANK BCA\n🔢 Rek: 3221064061\n👤 A/n: Dony Dwi Ristanto\n\nSetelah melakukan pembayaran, kakak bisa langsung mengunggah bukti snapshot transfer di web kami secara instan untuk verifikasi prioritas!\nKode Referensi: ${waModalOrder.order_code}`;
+                    let text = `Halo Kak ${waModalOrder.customer_name}! Terima kasih telah melakukan Pre-Order di Jastip byDSI Sourcing Hub 💖. Pesanan Tumbler "${waModalOrder.product}" (Jumlah: ${waModalOrder.quantity} pcs) dengan rincian total Rp ${waModalOrder.total_price.toLocaleString('id-ID')} saat ini berstatus: MENUNGGU PEMBAYARAN.\n\nSilakan transfer ke ${PAYMENT_DETAILS.bankName}, rekening ${PAYMENT_DETAILS.accountNumber} a/n ${PAYMENT_DETAILS.accountName}. Setelah transfer, unggah bukti untuk verifikasi.\nKode Referensi: ${waModalOrder.order_code}`;
                     window.open(`https://api.whatsapp.com/send?phone=${waModalOrder.whatsapp.replace(/\D/g, '')}&text=${encodeURIComponent(text)}`, '_blank');
                   }}
                   className="w-full border border-slate-100 bg-slate-50/50 hover:border-emerald-200 hover:bg-emerald-50/20 p-4 rounded-2xl transition-all cursor-pointer text-left space-y-1 block hover:-translate-y-0.5 duration-200"
@@ -1998,7 +2043,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="wa-tpl-2"
                   type="button"
                   onClick={() => {
-                    let text = `Halo Kak ${waModalOrder.customer_name}! Kabar gembira dari Germany 🇩🇪, pesanan tumbler "${waModalOrder.product}" Anda telah berhasil dibeli dari butik resmi oleh Sourcing Specialist byDSI! Saat ini produk sedang disiapkan di Sourcing Hub Munich untuk dikirim via kargo udara ke Indonesia.\n\nPantau terus update status perolehan Anda dengan memasukkan kode lacak: ${waModalOrder.order_code} di web Jastip byDSI. Terima kasih atas kepercayaan kakak! 💖`;
+                    let text = `Halo Kak ${waModalOrder.customer_name}! Kabar gembira dari Germany 🇩🇪, pesanan tumbler "${waModalOrder.product}" Anda telah berhasil dibeli dari butik resmi oleh Sourcing Specialist byDSI! Saat ini produk sedang disiapkan di Sourcing Hub Munich untuk dikirim via kargo udara ke Indonesia.\n\nPantau status dengan token pelacakan privat yang Anda terima saat pemesanan. Referensi pesanan: ${waModalOrder.order_code}. Terima kasih atas kepercayaan kakak! 💖`;
                     window.open(`https://api.whatsapp.com/send?phone=${waModalOrder.whatsapp.replace(/\D/g, '')}&text=${encodeURIComponent(text)}`, '_blank');
                   }}
                   className="w-full border border-slate-100 bg-slate-50/50 hover:border-emerald-200 hover:bg-emerald-50/20 p-4 rounded-2xl transition-all cursor-pointer text-left space-y-1 block hover:-translate-y-0.5 duration-200"
@@ -2052,8 +2097,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="print-admin-struk-btn"
                   type="button"
                   onClick={() => {
-                    const printUrl = `/api/orders/print/${showInvoiceModalOrder.order_code}`;
-                    window.open(printUrl, '_blank');
+                    window.print();
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-2xs"
                 >
@@ -2213,6 +2257,45 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
             <p className="text-[10px] text-slate-400 font-light text-center print:hidden">
               Gunakan opsi <strong>Cetak / Simpan</strong> untuk mengunduh struk ini sebagai file PDF resmi atau mencetaknya ke printer kasir/kertas domestik.
             </p>
+          </div>
+        </div>
+      )}
+
+      {issuedTrackingLink && (
+        <div className="fixed inset-0 z-[110] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in print:hidden">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-lg border border-indigo-100 shadow-2xl space-y-4">
+            <h3 className="text-sm font-bold text-slate-800">Token pelacakan baru</h3>
+            <p className="text-xs text-slate-500">Token ini hanya ditampilkan sekarang. Kirimkan tautan kepada pemilik pesanan melalui kanal pribadi.</p>
+            <input
+              aria-label="Tautan token pelacakan"
+              readOnly
+              value={issuedTrackingLink}
+              onFocus={(event) => event.currentTarget.select()}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(issuedTrackingLink);
+                    setSyncSuccessMsg('Tautan token pelacakan disalin. Kirimkan secara pribadi kepada pelanggan.');
+                  } catch {
+                    setErrorMsg('Gagal menyalin tautan. Pilih dan salin tautan secara manual.');
+                  }
+                }}
+                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white"
+              >
+                Salin Tautan
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedTrackingLink(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}
