@@ -12,6 +12,8 @@ View your app in AI Studio: https://ai.studio/apps/2cddf1fa-4055-409a-aaa3-25a5d
 
 **Prerequisites:** Node.js 22 or newer (`firebase-admin` 14 requires Node 22+; declared in `package.json` for deployment platforms).
 
+Vercel builds with `npm run build`. The Express application is bundled to `build/server.cjs` and explicitly included in the `/api/index.ts` function package; do not change the handler to import the unbundled root `server.ts`, which is not guaranteed to be present in Vercel's function filesystem.
+
 
 1. Install dependencies:
    `npm install`
