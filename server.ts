@@ -50,15 +50,16 @@ import { createContentSecurityPolicyDirectives, parseHttpsOrigins } from './serv
 import { createTrackingToken, hashTrackingToken, toPublicOrder, validateReceiptBuffer, verifyTrackingToken } from './server-lib/order-security.js';
 import { PAYMENT_DETAILS } from './shared/payment.js';
 
-// Fail-fast validation of JWT_SECRET in production/Vercel; generate ephemeral random secret in dev if unset
+// Keep public routes available when the admin secret is missing, but fail closed on admin authentication.
 const resolvedJwtSecret = (process.env.JWT_SECRET || '').trim();
-if (!resolvedJwtSecret) {
-  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
-    throw new Error("JWT_SECRET environment variable is required but not set.");
-  }
+const productionRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+if (!resolvedJwtSecret && !productionRuntime) {
   console.warn('[DSI Server] JWT_SECRET not set; using an ephemeral random secret for development.');
 }
-const JWT_SECRET = resolvedJwtSecret || crypto.randomBytes(32).toString('hex');
+if (!resolvedJwtSecret && productionRuntime) {
+  console.error('[DSI Server] JWT_SECRET is required for admin authentication.');
+}
+const JWT_SECRET = resolvedJwtSecret || (productionRuntime ? '' : crypto.randomBytes(32).toString('hex'));
 
 const app = express();
 
@@ -76,9 +77,16 @@ process.on('uncaughtException', (error) => {
 
 // 1. Helmet with restrictive defaults; preview framing is enabled only by explicit opt-in.
 const aiStudioPreview = process.env.AI_STUDIO_PREVIEW === 'true';
-const supabaseImageOrigin = process.env.SUPABASE_URL
-  ? new URL(process.env.SUPABASE_URL.trim()).origin
-  : '';
+let supabaseImageOrigin = '';
+if (process.env.SUPABASE_URL) {
+  try {
+    const parsedSupabaseUrl = new URL(process.env.SUPABASE_URL.trim());
+    if (parsedSupabaseUrl.protocol === 'https:') supabaseImageOrigin = parsedSupabaseUrl.origin;
+    else console.error('[DSI Server] SUPABASE_URL must use HTTPS; omitting it from CSP image sources.');
+  } catch (error) {
+    console.error('[DSI Server] SUPABASE_URL is invalid; omitting it from CSP image sources.', error);
+  }
+}
 app.use(helmet({
   frameguard: aiStudioPreview ? false : { action: 'sameorigin' },
   contentSecurityPolicy: {
@@ -262,6 +270,9 @@ app.post('/api/db-seed', authenticateAdmin, async (req: Request, res: Response) 
 
 // Middleware to audit admin credentials using JWT inside secure httpOnly cookie
 function authenticateAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!JWT_SECRET) {
+    return res.status(503).json({ error: 'Autentikasi admin belum dikonfigurasi pada server.' });
+  }
   const token = req.cookies?.dsi_admin_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
   
   if (!token) {
@@ -294,6 +305,9 @@ const loginRateLimiter = rateLimit({
    ========================================================================== */
 
 app.post('/api/admin/login', loginRateLimiter, async (req: Request, res: Response) => {
+  if (!JWT_SECRET) {
+    return res.status(503).json({ error: 'Autentikasi admin belum dikonfigurasi pada server.' });
+  }
   const { username, password } = req.body;
   
   if (!username || !password) {
@@ -405,7 +419,7 @@ app.get('/api/products', async (req: Request, res: Response) => {
     return res.json(products);
   } catch (err: any) {
     console.error(`[API /api/products] Error - ${err.message || err}`);
-    return res.status(500).json({ error: err.message });
+    return res.status(503).json({ error: 'Katalog sementara tidak tersedia. Periksa konfigurasi dan koneksi database.' });
   }
 });
 

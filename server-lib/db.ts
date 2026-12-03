@@ -25,15 +25,18 @@ const supabaseUrl = rawSupabaseUrl;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
 const supabaseConfigured = Boolean(supabaseUrl || supabaseKey);
 
-if (supabaseUrl && !supabaseKey) {
-  throw new Error('SUPABASE_URL is configured, but SUPABASE_SERVICE_ROLE_KEY is missing. Refusing to use a public key or another database.');
-}
-if (supabaseConfigured && (
+const supabaseConfigurationError = supabaseUrl && !supabaseKey
+  ? 'SUPABASE_URL is configured, but SUPABASE_SERVICE_ROLE_KEY is missing.'
+  : supabaseConfigured && (
   !supabaseUrl.startsWith('https://') ||
   supabaseUrl.includes('xxxxxx') ||
   supabaseUrl.includes('placeholder')
-)) {
-  throw new Error('Supabase configuration is invalid. Refusing to use another database or in-memory storage.');
+  )
+    ? 'Supabase configuration is invalid.'
+    : null;
+
+if (supabaseConfigurationError) {
+  console.error(`[DSI Database] ${supabaseConfigurationError} Refusing to use another database or in-memory storage.`);
 }
 
 export const hasSupabaseConfig = !!(

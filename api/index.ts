@@ -1,6 +1,9 @@
+import { createRequire } from 'node:module';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { app } from '../server.ts';
+import type { Application } from 'express';
 
+const require = createRequire(import.meta.url);
+const { app } = require('../build/server.cjs') as { app: Application };
 const expressHandler = app as unknown as (req: IncomingMessage, res: ServerResponse) => unknown;
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {

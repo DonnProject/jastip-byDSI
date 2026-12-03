@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import express from 'express';
@@ -137,4 +138,63 @@ test('rate-limit storage failures return HTTP 503 instead of passing through', a
       server.close((error) => error ? reject(error) : resolve());
     });
   }
+});
+
+test('Vercel app initializes without JWT or valid database configuration and fails closed by route', () => {
+  const output = execFileSync(process.execPath, [
+    '--import', 'tsx',
+    '--input-type=module',
+    '-e',
+    `
+      import { createServer } from 'node:http';
+      import { app } from './server.ts';
+      const server = createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      const products = await fetch('http://127.0.0.1:' + address.port + '/api/products');
+      const admin = await fetch('http://127.0.0.1:' + address.port + '/api/admin/me');
+      console.log(JSON.stringify({
+        productsStatus: products.status,
+        products: await products.json(),
+        adminStatus: admin.status,
+        admin: await admin.json()
+      }));
+      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    `
+  ], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: {
+      ...process.env,
+      VERCEL: '1',
+      NODE_ENV: 'production',
+      JWT_SECRET: '',
+      SUPABASE_URL: 'not-a-valid-url',
+      SUPABASE_SERVICE_ROLE_KEY: '',
+      SUPABASE_SERVICE_KEY: '',
+      FIREBASE_PROJECT_ID: 'placeholder',
+      FIREBASE_SERVICE_ACCOUNT: '',
+      FIREBASE_CONFIG: ''
+    }
+  });
+
+  const response = output.split('\n').find((line) => line.startsWith('{"productsStatus"'));
+  assert.ok(response);
+  assert.deepEqual(JSON.parse(response), {
+    productsStatus: 503,
+    products: { error: 'Katalog sementara tidak tersedia. Periksa konfigurasi dan koneksi database.' },
+    adminStatus: 503,
+    admin: { error: 'Autentikasi admin belum dikonfigurasi pada server.' }
+  });
+});
+
+test('Vercel deployment packages and imports the compiled server bundle', async () => {
+  const vercel = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const apiHandler = await readFile(new URL('../api/index.ts', import.meta.url), 'utf8');
+
+  assert.equal(vercel.buildCommand, 'npm run build');
+  assert.equal(vercel.functions['api/index.ts'].includeFiles, 'build/server.cjs');
+  assert.match(apiHandler, /require\('\.\.\/build\/server\.cjs'\)/);
+  assert.doesNotMatch(apiHandler, /server\.ts/);
 });
