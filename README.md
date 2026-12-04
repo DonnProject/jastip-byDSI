@@ -142,4 +142,4 @@ Project sedang dalam tahap pengembangan dan pengujian.
 ---
 
 **Jastip-ByDSI**  
-Developed by DSI.
+Developed by Dony Dwi Ristanto.
