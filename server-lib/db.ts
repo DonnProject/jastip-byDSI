@@ -3,13 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { join } from 'path';
-import { readFileSync, existsSync } from 'fs';
-import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 // Load environmental configuration (.env file)
 dotenv.config();
@@ -40,10 +35,10 @@ if (supabaseConfigurationError) {
 }
 
 export const hasSupabaseConfig = !!(
-  supabaseUrl && 
-  supabaseKey && 
-  supabaseUrl.startsWith('https://') && 
-  !supabaseUrl.includes('xxxxxx') && 
+  supabaseUrl &&
+  supabaseKey &&
+  supabaseUrl.startsWith('https://') &&
+  !supabaseUrl.includes('xxxxxx') &&
   !supabaseUrl.includes('placeholder')
 );
 export let isSupabaseEnabled = false;
@@ -64,98 +59,9 @@ if (hasSupabaseConfig) {
   }
 }
 
-// Server-side Admin SDK access bypasses Firestore rules; never use the public client SDK here.
-let db: Firestore | null = null;
-export let isFirebaseEnabled = false;
-
-try {
-  let firebaseConfig: Record<string, any> | null = null;
-  const configPath = join(process.cwd(), 'firebase-applet-config.json');
-
-  if (existsSync(configPath)) {
-    firebaseConfig = JSON.parse(readFileSync(configPath, 'utf8'));
-  } else if (process.env.FIREBASE_CONFIG) {
-    try {
-      firebaseConfig = JSON.parse(process.env.FIREBASE_CONFIG);
-    } catch (e: any) {
-      console.error('[DSI Database] Failed to parse FIREBASE_CONFIG environment variable:', e.message || e);
-    }
-  } else {
-    // Try individual environment variables
-    const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
-    if (projectId) {
-      firebaseConfig = {
-        projectId,
-        appId: process.env.FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID,
-        apiKey: process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY,
-        authDomain: process.env.FIREBASE_AUTH_DOMAIN || process.env.VITE_FIREBASE_AUTH_DOMAIN,
-        firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID,
-        storageBucket: process.env.FIREBASE_STORAGE_BUCKET || process.env.VITE_FIREBASE_STORAGE_BUCKET,
-        messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || process.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-      };
-    }
-  }
-
-  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT;
-  const serviceAccount = serviceAccountJson ? JSON.parse(serviceAccountJson) : null;
-  const configuredProjectId = process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId;
-  if (serviceAccount?.project_id && configuredProjectId && serviceAccount.project_id !== configuredProjectId) {
-    throw new Error('FIREBASE_PROJECT_ID does not match the Firebase service-account project_id.');
-  }
-  const projectId = configuredProjectId || serviceAccount?.project_id;
-  if (!supabaseConfigured && projectId && !projectId.includes('placeholder')) {
-    const existingApp = getApps().find((firebaseApp) => firebaseApp.name === 'jastip-server');
-    const firebaseApp = existingApp || initializeApp({
-      projectId: serviceAccount?.project_id || projectId,
-      credential: serviceAccount ? cert(serviceAccount) : applicationDefault()
-    }, 'jastip-server');
-    const dbId = firebaseConfig?.firestoreDatabaseId || firebaseConfig?.databaseId || process.env.FIREBASE_DATABASE_ID;
-    db = dbId && dbId !== '(default)' && dbId.trim() !== ''
-      ? getFirestore(firebaseApp, dbId)
-      : getFirestore(firebaseApp);
-    db.settings({ ignoreUndefinedProperties: true });
-    isFirebaseEnabled = true;
-    console.log('[DSI Database] Firebase Admin Firestore activated. Database ID:', dbId || '(default)');
-  } else if (supabaseConfigured) {
-    console.log('[DSI Database] Firebase fallback disabled because Supabase is configured as the primary database.');
-  } else {
-    console.warn('[DSI Database] No valid Firebase configuration found (neither firebase-applet-config.json nor environment variables present).');
-  }
-} catch (err: any) {
-  db = null;
-  isFirebaseEnabled = false;
-  console.error('[DSI Database] Firebase Admin initialization failed:', err.message || err);
-}
-
-type FirestoreConstraint = (query: any) => any;
-const collection = (firestore: Firestore, name: string) => firestore.collection(name);
-const doc = (firestore: Firestore, collectionName: string, id: string) => firestore.collection(collectionName).doc(id);
-const getDoc = (reference: any): Promise<any> => reference.get();
-const getDocs = (reference: any): Promise<any> => reference.get();
-const setDoc = (reference: any, data: any, options?: any): Promise<any> => reference.set(data, options);
-const deleteDoc = (reference: any): Promise<any> => reference.delete();
-const where = (field: string, operator: any, value: any): FirestoreConstraint =>
-  (target) => target.where(field, operator, value);
-const orderBy = (field: string, direction?: 'asc' | 'desc'): FirestoreConstraint =>
-  (target) => target.orderBy(field, direction);
-const limit = (count: number): FirestoreConstraint => (target) => target.limit(count);
-const query = (reference: any, ...constraints: FirestoreConstraint[]) =>
-  constraints.reduce((target, constraint) => constraint(target), reference);
-const runTransaction = <T>(firestore: Firestore, action: (transaction: any) => Promise<T>) =>
-  firestore.runTransaction(action);
-
-// Supabase is authoritative whenever configured; Firebase is only used when Supabase is not configured.
-export const fallbackToSqlite = false;
-
 function assertPersistentDatabase(): void {
-  if (supabaseConfigured) {
-    if (!isSupabaseEnabled || !supabase) {
-      throw new Error('Configured Supabase is unavailable; the application will not use a local fallback.');
-    }
-    return;
-  }
-  if (!db) {
-    throw new Error('No persistent database is configured; the operation was not accepted.');
+  if (!hasSupabaseConfig || !isSupabaseEnabled || !supabase) {
+    throw new Error('Supabase database is not configured or unavailable; the operation was not accepted.');
   }
 }
 
@@ -171,20 +77,7 @@ export async function incrementSharedRateLimit(keyHash: string, windowMs: number
     if (!result) throw new Error('Supabase shared rate limit returned no counter.');
     return { totalHits: Number(result.total_hits), resetTime: new Date(result.reset_at) };
   }
-  if (db) {
-    const ref = db.collection('rate_limit_buckets').doc(keyHash);
-    return db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
-      const now = new Date();
-      const existing = snapshot.data();
-      const currentResetTime = existing?.reset_at?.toDate?.() || existing?.reset_at;
-      const expired = !currentResetTime || new Date(currentResetTime).getTime() <= now.getTime();
-      const totalHits = expired ? 1 : Number(existing.hits) + 1;
-      const resetTime = expired ? new Date(now.getTime() + windowMs) : new Date(currentResetTime);
-      transaction.set(ref, { hits: totalHits, reset_at: resetTime });
-      return { totalHits, resetTime };
-    });
-  }
+
   throw new Error('No persistent database is configured for shared rate limiting.');
 }
 
@@ -195,17 +88,7 @@ export async function decrementSharedRateLimit(keyHash: string): Promise<void> {
     if (error) throw new Error(`Supabase shared rate limit decrement failed: ${error.message}`);
     return;
   }
-  if (db) {
-    const ref = db.collection('rate_limit_buckets').doc(keyHash);
-    await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
-      if (!snapshot.exists) return;
-      const nextHits = Math.max(0, Number(snapshot.data()?.hits || 0) - 1);
-      if (nextHits === 0) transaction.delete(ref);
-      else transaction.update(ref, { hits: nextHits });
-    });
-    return;
-  }
+
   throw new Error('No persistent database is configured for shared rate limiting.');
 }
 
@@ -216,81 +99,9 @@ export async function resetSharedRateLimit(keyHash: string): Promise<void> {
     if (error) throw new Error(`Supabase shared rate limit reset failed: ${error.message}`);
     return;
   }
-  if (db) {
-    await db.collection('rate_limit_buckets').doc(keyHash).delete();
-    return;
-  }
+
   throw new Error('No persistent database is configured for shared rate limiting.');
 }
-
-// Legacy in-memory fixtures are not used when persistent storage is unavailable.
-export const inMemoryAdmins: any[] = [];
-
-export const inMemoryProducts: any[] = [
-  {
-    id: 'prod-001',
-    name: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-    category: 'Stanley',
-    description: 'The iconic Stanley Quencher in a stunning, bright pastel matte pink finish. Your perfect companion for premium all-day hydration. Comes with the modern FlowState™ 3-way lid.',
-    price: 1150000,
-    stock: 12,
-    image: '/pastel_pink_tumbler.png'
-  },
-  {
-    id: 'prod-002',
-    name: 'Stanley Quencher H2.0 (40oz) - Limited Edition Floral Watercolor',
-    category: 'Limited Edition',
-    description: 'An elegant limited-edition Stanley tumbler adorned with exquisite blush pink watercolor florals. Features an insulated double-wall vacuum stainless steel design. Intricately numbered.',
-    price: 1450000,
-    stock: 4,
-    image: '/floral_watercolor_tumbler.png'
-  },
-  {
-    id: 'prod-003',
-    name: 'Sakura Blossom Curated Gift Set Box',
-    category: 'Gift Set',
-    description: 'A beautifully-curated luxury boutique gift box. Includes a pastel pink tumbler, custom satin sleeping mask, vanilla orchid lavender aromatherapy candle, and a gold-stamped greeting card.',
-    price: 1950000,
-    stock: 6,
-    image: '/sakura_gift_box.png'
-  },
-  {
-    id: 'prod-004',
-    name: 'Handcrafted Blush Pink Leather Crossbody Strap',
-    category: 'Tumbler Accessories',
-    description: 'Carry your luxury tumbler in ultimate hands-free style. Lovingly hand-cut from premium full-grain Italian leather in a soft rose blush color, featuring beautiful, heavy brass clips.',
-    price: 380000,
-    stock: 20,
-    image: '/pink_leather_strap.png'
-  },
-  {
-    id: 'prod-005',
-    name: 'Stanley IceFlow Flip Straw Tumbler (30oz) - Soft Rose',
-    category: 'Stanley',
-    description: 'Designed for on-the-go luxury life. This beautiful soft rose tumbler features leakproof flip straw technology and an integrated folding carrying handle.',
-    price: 1050000,
-    stock: 8,
-    image: '/soft_rose_tumbler.png'
-  },
-  {
-    id: 'prod-006',
-    name: 'Rose Gold Metallic Stanley Accessory Charm Set',
-    category: 'Tumbler Accessories',
-    description: 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom blossom.',
-    price: 180000,
-    stock: 15,
-    image: '/rose_gold_charms.png'
-  }
-];
-
-export const inMemoryOrders: any[] = [];
-
-export const inMemoryTrackingHistory: any[] = [];
-
-export const inMemoryTestimonials: any[] = [];
-
-let isSeedingInProgress = false;
-let isAlreadySeededChecked = false;
 
 // Helper to execute any promise with a maximum timeout (e.g. 2500ms)
 export function withTimeout<T>(promise: Promise<T>, timeoutMs = 2500): Promise<T> {
@@ -330,15 +141,11 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs = 2500): Promise<T
   return Promise.race([wrappedPromise, timeoutPromise]);
 }
 
-export async function checkAndLazySeed() {
-  assertPersistentDatabase();
-}
-
 /**
  * ADMINS ENDPOINTS
  */
 export async function getAdminByUsername(username: string): Promise<any> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -348,7 +155,7 @@ export async function getAdminByUsername(username: string): Promise<any> {
           .select('*'),
         2500
       )) as any;
-      
+
       if (error) throw error;
       const matched = data?.find((a: any) => a.username && a.username.toLowerCase() === username.trim().toLowerCase());
       return matched || null;
@@ -357,26 +164,6 @@ export async function getAdminByUsername(username: string): Promise<any> {
       throw new Error(`Supabase admin lookup failed: ${err.message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(collection(db, 'admins'));
-      const snap = await withTimeout(getDocs(q), 2500);
-      let found: any = null;
-      snap.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (d.username && d.username.toLowerCase() === username.toLowerCase()) {
-          found = { id: docSnap.id, ...d };
-        }
-      });
-      if (found) return found;
-    } catch (err: any) {
-      console.error('[DSI Database - Firebase] getAdminByUsername error:', err.message || err);
-      throw new Error(`Firebase admin lookup failed: ${err.message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for administrator authentication.');
 }
 
@@ -399,15 +186,7 @@ export async function updateAdminPasswordHash(adminId: string, newHash: string):
     return true;
   }
 
-  if (db) {
-    try {
-      const docRef = doc(db, 'admins', adminId);
-      await setDoc(docRef, { password_hash: newHash }, { merge: true });
-      console.log(`[DSI Database - Firebase] Updated password_hash for admin ${adminId} successfully.`);
-    } catch (err: any) {
-      throw new Error(`Firebase admin password update failed: ${err.message || err}`);
-    }
-  }
+
 
   throw new Error('No persistent database is configured for administrator password updates.');
 }
@@ -428,7 +207,7 @@ export function applyProductsFiltersAndSorting(
   // Search filter
   if (search && search.trim() !== '') {
     const term = search.toLowerCase().trim();
-    result = result.filter(p => 
+    result = result.filter(p =>
       (p.name && p.name.toLowerCase().includes(term)) ||
       (p.description && p.description.toLowerCase().includes(term))
     );
@@ -481,8 +260,8 @@ export async function getProducts(
   inStockOnly?: boolean,
   sortBy?: string
 ): Promise<any[]> {
-  await checkAndLazySeed();
-  
+  assertPersistentDatabase();
+
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -492,42 +271,18 @@ export async function getProducts(
       }
       const { data, error } = (await withTimeout(q, 2500)) as any;
       if (error) throw error;
-      
+
       const rawProducts = data || [];
       return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
     } catch (err: any) {
       throw new Error(`Supabase product query failed: ${err.message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const ref = collection(db, 'products');
-      let snap;
-      if (category && category !== 'All') {
-        const q = query(ref, where('category', '==', category));
-        snap = await withTimeout(getDocs(q), 2500);
-      } else {
-        snap = await withTimeout(getDocs(ref), 2500);
-      }
-
-      const rawProducts: any[] = [];
-      snap.forEach((docSnap) => {
-        rawProducts.push({ id: docSnap.id, ...docSnap.data() });
-      });
-
-      return applyProductsFiltersAndSorting(rawProducts, search, minPrice, maxPrice, inStockOnly, sortBy);
-    } catch (err: any) {
-      throw new Error(`Firebase product query failed: ${err.message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for product listing.');
 }
 
 export async function getProductById(id: string): Promise<any> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -541,20 +296,6 @@ export async function getProductById(id: string): Promise<any> {
       throw new Error(`Supabase product lookup failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'products', id);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        return { id: docSnap.id, ...docSnap.data() };
-      }
-    } catch (err) {
-      throw new Error(`Firebase product lookup failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for product lookup.');
 }
 
@@ -581,18 +322,6 @@ export async function createProduct(p: { name: string; category: string; descrip
       throw new Error(`Supabase product creation failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'products', id);
-      await setDoc(docRef, pData);
-      return pData;
-    } catch (err) {
-      throw new Error(`Firebase product creation failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for product creation.');
 }
 
@@ -617,18 +346,6 @@ export async function updateProduct(id: string, p: { name: string; category: str
       throw new Error(`Supabase product update failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'products', id);
-      await setDoc(docRef, updateData, { merge: true });
-      return { id, ...updateData };
-    } catch (err) {
-      throw new Error(`Firebase product update failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for product updates.');
 }
 
@@ -644,18 +361,6 @@ export async function deleteProduct(id: string): Promise<boolean> {
     }
     return true;
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'products', id);
-      await deleteDoc(docRef);
-    } catch (err) {
-      throw new Error(`Firebase product deletion failed: ${(err as Error).message || err}`);
-    }
-    return true;
-  }
-
   throw new Error('No persistent database is configured for product deletion.');
 }
 
@@ -671,44 +376,13 @@ export async function getLatestOrderCode(): Promise<string | null> {
         .select('order_code')
         .order('created_at', { ascending: false })
         .limit(1);
-      
+
       if (error) throw error;
       return (data && data.length > 0) ? data[0].order_code : null;
     } catch (err) {
       throw new Error(`Supabase latest order-code lookup failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(
-        collection(db, 'orders'),
-        orderBy('created_at', 'desc'),
-        limit(1)
-      );
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const docSnap = snap.docs[0];
-        return docSnap.data().order_code || null;
-      }
-    } catch (err) {
-      console.warn('[DSI Database] getLatestOrderCode ordering failed, fetching all to sort in-memory:', err);
-      try {
-        const snap = await getDocs(collection(db, 'orders'));
-        if (snap.empty) return null;
-        const orders: any[] = [];
-        snap.forEach(docSnap => {
-          orders.push(docSnap.data());
-        });
-        orders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-        return orders[0]?.order_code || null;
-      } catch (innerErr) {
-        throw new Error(`Firebase latest order-code lookup failed: ${(innerErr as Error).message || innerErr}`);
-      }
-    }
-  }
-
   throw new Error('No persistent database is configured for order-code lookup.');
 }
 
@@ -745,66 +419,7 @@ export async function createOrder(o: {
     }
   }
 
-  if (db) {
-    try {
-      const id = crypto.randomUUID();
-      const orderRef = doc(db, 'orders', id);
-      const productRef = doc(db, 'products', o.product_id);
-      const historyRef = doc(db, 'tracking_history', crypto.randomUUID());
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const orderCode = `BYDSI-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
-        const orderCodeRef = doc(db, 'order_code_reservations', orderCode);
-        let createdOrder: any;
-        try {
-          await runTransaction(db, async (transaction) => {
-            const [productSnapshot, reservationSnapshot, matchingOrders] = await Promise.all([
-              transaction.get(productRef),
-              transaction.get(orderCodeRef),
-              transaction.get(query(collection(db!, 'orders'), where('order_code', '==', orderCode)))
-            ]);
-            if (reservationSnapshot.exists || !matchingOrders.empty) {
-              throw new Error('ORDER_CODE_COLLISION');
-            }
-            if (!productSnapshot.exists()) throw new Error('Produk tidak ditemukan.');
-            const product = productSnapshot.data() as any;
-            if (product.stock < o.quantity) throw new Error('Stok produk tidak mencukupi.');
-            createdOrder = {
-              id,
-              order_code: orderCode,
-              customer_name: o.customer_name,
-              whatsapp: o.whatsapp,
-              customer_email: o.customer_email || '',
-              product: product.name,
-              quantity: o.quantity,
-              notes: o.notes,
-              total_price: Number(product.price) * o.quantity,
-              status: initialStatus,
-              created_at: o.created_at,
-              tracking_token_hash: o.tracking_token_hash,
-              payment_receipt_path: null,
-              is_deleted: false
-            };
-            transaction.update(productRef, { stock: product.stock - o.quantity });
-            transaction.set(orderCodeRef, { order_id: id, order_code: orderCode, created_at: o.created_at });
-            transaction.set(orderRef, createdOrder);
-            transaction.set(historyRef, {
-              id: historyRef.id,
-              order_id: id,
-              status: initialStatus,
-              updated_at: o.created_at
-            });
-          });
-          return createdOrder;
-        } catch (err: any) {
-          if (err?.message === 'ORDER_CODE_COLLISION') continue;
-          throw err;
-        }
-      }
-      throw new Error('Could not reserve a unique order code after several attempts.');
-    } catch (err: any) {
-      throw new Error(`Firebase could not save the order transaction: ${err.message || err}`);
-    }
-  }
+
 
   throw new Error('No persistent database is configured; the order was not accepted.');
 }
@@ -826,39 +441,13 @@ export async function getAllOrders(): Promise<any[]> {
         .from('orders')
         .select('*')
         .order('created_at', { ascending: false });
-      
+
       if (error) throw error;
       return data || [];
     } catch (err) {
       throw new Error(`Supabase order listing failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(collection(db, 'orders'), orderBy('created_at', 'desc'));
-      const snap = await getDocs(q);
-      const orders: any[] = [];
-      snap.forEach((docSnap) => {
-        orders.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      return orders;
-    } catch (err) {
-      console.warn('[DSI Database] getAllOrders sorting failed, trying direct scan:', err);
-      try {
-        const snap = await getDocs(collection(db, 'orders'));
-        const orders: any[] = [];
-        snap.forEach((docSnap) => {
-          orders.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        return orders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-      } catch (innerErr) {
-        throw new Error(`Firebase order listing failed: ${(innerErr as Error).message || innerErr}`);
-      }
-    }
-  }
-
   throw new Error('No persistent database is configured for order listing.');
 }
 
@@ -873,7 +462,7 @@ export async function getOrderByCode(code: string): Promise<any> {
         .from('orders')
         .select('*')
         .ilike('order_code', cleanCode);
-      
+
       if (error) throw error;
       const order = (data && data.length > 0) ? data[0] : null;
       if (order && order.is_deleted) return null;
@@ -882,41 +471,11 @@ export async function getOrderByCode(code: string): Promise<any> {
       throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(collection(db, 'orders'), where('order_code', '==', cleanCode));
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const docSnap = snap.docs[0];
-        const order: any = { id: docSnap.id, ...docSnap.data() };
-        if (order.is_deleted) return null;
-        return order;
-      }
-      
-      // Case insensitive fallback over all docs
-      const allSnap = await getDocs(collection(db, 'orders'));
-      let found: any = null;
-      allSnap.forEach((docSnap) => {
-        const d = docSnap.data() as any;
-        if (d.order_code && d.order_code.toUpperCase() === cleanCode) {
-          if (!d.is_deleted) {
-            found = { id: docSnap.id, ...d };
-          }
-        }
-      });
-      return found;
-    } catch (err) {
-      throw new Error(`Firebase order lookup failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for order lookup.');
 }
 
 export async function getOrderByTrackingToken(trackingTokenHash: string): Promise<any> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
     const { data, error } = await supabase
       .from('orders')
@@ -927,16 +486,7 @@ export async function getOrderByTrackingToken(trackingTokenHash: string): Promis
     if (error) throw new Error(`Supabase tracking lookup failed: ${error.message}`);
     return data || null;
   }
-  if (db) {
-    const result = await getDocs(query(
-      collection(db, 'orders'),
-      where('tracking_token_hash', '==', trackingTokenHash),
-      limit(1)
-    ));
-    if (result.empty) return null;
-    const order = { id: result.docs[0].id, ...result.docs[0].data() } as any;
-    return order.is_deleted ? null : order;
-  }
+
   throw new Error('No persistent database is configured for order tracking.');
 }
 
@@ -953,13 +503,7 @@ export async function setOrderTrackingTokenHash(id: string, trackingTokenHash: s
     if (error) throw new Error(`Supabase tracking token update failed: ${error.message}`);
     return Boolean(data);
   }
-  if (db) {
-    const orderRef = doc(db, 'orders', id);
-    const orderSnapshot = await getDoc(orderRef);
-    if (!orderSnapshot.exists() || orderSnapshot.data().is_deleted) return false;
-    await setDoc(orderRef, { tracking_token_hash: trackingTokenHash }, { merge: true });
-    return true;
-  }
+
   throw new Error('No persistent database is configured for tracking-token migration.');
 }
 
@@ -978,20 +522,6 @@ export async function getOrderById(id: string): Promise<any> {
       throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        return { id: docSnap.id, ...docSnap.data() };
-      }
-    } catch (err) {
-      throw new Error(`Firebase order lookup failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for order lookup.');
 }
 
@@ -1005,44 +535,13 @@ export async function getTrackingHistoryForOrder(orderId: string): Promise<any[]
         .select('*')
         .eq('order_id', orderId)
         .order('updated_at', { ascending: true });
-      
+
       if (error) throw error;
       return data || [];
     } catch (err) {
       throw new Error(`Supabase tracking history query failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(
-        collection(db, 'tracking_history'), 
-        where('order_id', '==', orderId), 
-        orderBy('updated_at', 'asc')
-      );
-      const snap = await getDocs(q);
-      const history: any[] = [];
-      snap.forEach((docSnap) => {
-        history.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      return history;
-    } catch (err) {
-      console.warn('[DSI Database] getTrackingHistoryForOrder sorting failed, falling back to memory sort:', err);
-      try {
-        const q = query(collection(db, 'tracking_history'), where('order_id', '==', orderId));
-        const snap = await getDocs(q);
-        const history: any[] = [];
-        snap.forEach((docSnap) => {
-          history.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        return history.sort((a, b) => (a.updated_at || '').localeCompare(b.updated_at || ''));
-      } catch (innerErr) {
-        throw new Error(`Firebase tracking history query failed: ${(innerErr as Error).message || innerErr}`);
-      }
-    }
-  }
-
   throw new Error('No persistent database is configured for tracking history.');
 }
 
@@ -1059,28 +558,7 @@ export async function updateOrderStatus(id: string, status: string, resi: string
     if (error) throw new Error(`Supabase status update failed: ${error.message}`);
     return data;
   }
-  if (db) {
-    const orderRef = doc(db, 'orders', id);
-    let result: any;
-    await runTransaction(db, async (transaction) => {
-      const orderSnapshot = await transaction.get(orderRef);
-      if (!orderSnapshot.exists()) throw new Error('Order not found.');
-      const order = orderSnapshot.data() as any;
-      const updateData = { status, resi_number: resi, admin_notes: notes };
-      if (order.status !== status) {
-        const historyRef = doc(db, 'tracking_history', crypto.randomUUID());
-        transaction.set(historyRef, {
-          id: historyRef.id,
-          order_id: id,
-          status,
-          updated_at: new Date().toISOString()
-        });
-      }
-      transaction.update(orderRef, updateData);
-      result = { order: { id, ...order, ...updateData }, previous_status: order.status };
-    });
-    return result;
-  }
+
   throw new Error('No persistent database is configured for order status updates.');
 }
 
@@ -1096,22 +574,6 @@ export async function countTrackingHistory(orderId: string, status: string): Pro
     if (error) throw new Error(`Supabase tracking history count failed: ${error.message}`);
     return count || 0;
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(
-        collection(db, 'tracking_history'),
-        where('order_id', '==', orderId),
-        where('status', '==', status)
-      );
-      const snap = await getDocs(q);
-      return snap.size;
-    } catch (err) {
-      throw new Error(`Firebase tracking history count failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for tracking history.');
 }
 
@@ -1130,20 +592,7 @@ export async function updateOrderPaymentReceipt(id: string, paymentReceiptPath: 
     if (error) throw new Error(`Supabase receipt reference update failed: ${error.message}`);
     return data;
   }
-  if (db) {
-    const docRef = doc(db, 'orders', id);
-    return runTransaction(db, async (transaction) => {
-      const orderSnapshot = await transaction.get(docRef);
-      if (
-        !orderSnapshot.exists() ||
-        orderSnapshot.data().is_deleted ||
-        orderSnapshot.data().status !== 'Waiting for Payment' ||
-        orderSnapshot.data().payment_receipt_path
-      ) return null;
-      transaction.update(docRef, { payment_receipt_path: paymentReceiptPath });
-      return { id };
-    });
-  }
+
   throw new Error('No persistent database is configured for payment receipt updates.');
 }
 
@@ -1155,16 +604,7 @@ export async function deleteOrder(id: string): Promise<boolean> {
     return Boolean(data);
   }
 
-  if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      if (!(await getDoc(docRef)).exists()) return false;
-      await setDoc(docRef, { is_deleted: true }, { merge: true });
-    } catch (err) {
-      throw new Error(`Firebase order deletion failed: ${(err as Error).message || err}`);
-    }
-    return true;
-  }
+
 
   throw new Error('No persistent database is configured for order deletion.');
 }
@@ -1177,16 +617,7 @@ export async function restoreOrder(id: string): Promise<boolean> {
     return Boolean(data);
   }
 
-  if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      if (!(await getDoc(docRef)).exists()) return false;
-      await setDoc(docRef, { is_deleted: false }, { merge: true });
-    } catch (err) {
-      throw new Error(`Firebase order restoration failed: ${(err as Error).message || err}`);
-    }
-    return true;
-  }
+
 
   throw new Error('No persistent database is configured for order restoration.');
 }
@@ -1199,16 +630,7 @@ export async function deleteOrderPermanently(id: string): Promise<boolean> {
     return Boolean(data);
   }
 
-  if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      if (!(await getDoc(docRef)).exists()) return false;
-      await deleteDoc(docRef);
-    } catch (err) {
-      throw new Error(`Firebase permanent order deletion failed: ${(err as Error).message || err}`);
-    }
-    return true;
-  }
+
 
   throw new Error('No persistent database is configured for permanent order deletion.');
 }
@@ -1217,7 +639,7 @@ export async function deleteOrderPermanently(id: string): Promise<boolean> {
  * TESTIMONIALS ENDPOINTS
  */
 export async function getTestimonials(): Promise<any[]> {
-  await checkAndLazySeed();
+  assertPersistentDatabase();
   // Try Supabase first if active
   if (isSupabaseEnabled && supabase) {
     try {
@@ -1228,39 +650,13 @@ export async function getTestimonials(): Promise<any[]> {
           .order('customer_name', { ascending: true }),
         2500
       )) as any;
-      
+
       if (error) throw error;
       return data || [];
     } catch (err: any) {
       throw new Error(`Supabase testimonials query failed: ${err.message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const q = query(collection(db, 'testimonials'), orderBy('customer_name', 'asc'));
-      const snap = await withTimeout(getDocs(q), 2500);
-      const testimonials: any[] = [];
-      snap.forEach((docSnap) => {
-        testimonials.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      return testimonials;
-    } catch (err: any) {
-      console.warn('[DSI Database] getTestimonials sorting failed, trying direct scan:', err.message || err);
-      try {
-        const snap = await withTimeout(getDocs(collection(db, 'testimonials')), 2500);
-        const testimonials: any[] = [];
-        snap.forEach((docSnap) => {
-          testimonials.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        return testimonials.sort((a, b) => (a.customer_name || '').localeCompare(b.customer_name || ''));
-      } catch (innerErr: any) {
-        throw new Error(`Firebase testimonials query failed: ${innerErr.message || innerErr}`);
-      }
-    }
-  }
-
   throw new Error('No persistent database is configured for testimonials.');
 }
 
@@ -1285,18 +681,6 @@ export async function createTestimonial(t: { customer_name: string; review: stri
       throw new Error(`Supabase testimonial creation failed: ${(err as Error).message || err}`);
     }
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'testimonials', id);
-      await setDoc(docRef, tData);
-      return tData;
-    } catch (err) {
-      throw new Error(`Firebase testimonial creation failed: ${(err as Error).message || err}`);
-    }
-  }
-
   throw new Error('No persistent database is configured for testimonial creation.');
 }
 
@@ -1313,18 +697,6 @@ export async function deleteTestimonial(id: string): Promise<boolean> {
     }
     return true;
   }
-
-  // Fallback to Firebase Firestore
-  if (db) {
-    try {
-      const docRef = doc(db, 'testimonials', id);
-      await deleteDoc(docRef);
-    } catch (err) {
-      throw new Error(`Firebase testimonial deletion failed: ${(err as Error).message || err}`);
-    }
-    return true;
-  }
-
   throw new Error('No persistent database is configured for testimonial deletion.');
 }
 
@@ -1334,7 +706,7 @@ export async function deleteTestimonial(id: string): Promise<boolean> {
 export async function autoSeedSupabase(force = false) {
   assertPersistentDatabase();
   console.log(`[DSI Database] Safe additive seed requested (force=${force}); existing records will be preserved.`);
-  
+
   // If we have configurations, temporarily assume enabled to perform active verification query
   if (hasSupabaseConfig && supabase) {
     isSupabaseEnabled = true;
@@ -1348,14 +720,14 @@ export async function autoSeedSupabase(force = false) {
       }
 
       console.log('[DSI Database] Mengecek status seed di Supabase...');
-      
+
       // Test basic connection using admins check
       const { error: adminErr } = await supabase.from('admins').select('id').limit(1);
       if (adminErr) {
         throw new Error(`Supabase seed check failed: ${adminErr.message || adminErr}`);
       } else {
         console.log('[DSI Database] Koneksi Supabase sehat. Memproses seeding individual...');
-        
+
         // Seed catalog only when the configured catalog is empty.
         const { data: prodSnap } = await supabase.from('products').select('id').limit(1);
         const isFreshProducts = (!prodSnap || prodSnap.length === 0);
@@ -1428,86 +800,6 @@ export async function autoSeedSupabase(force = false) {
     }
   }
 
-  // 2. Seed Firebase Firestore if active & empty
-  if (db && !supabaseConfigured) {
-    try {
-      if (force) {
-        console.warn('[DSI Database] Destructive force seeding is disabled; existing database records will be preserved.');
-      }
-
-      // Seed catalog only when the configured catalog is empty.
-      const productRef = collection(db, 'products');
-      const productSnap = await getDocs(query(productRef, limit(1)));
-      const isFreshProducts = productSnap.empty;
-
-      if (isFreshProducts) {
-        console.log('[DSI Database] Melakukan seed data katalog jastip awal di Firebase Firestore...');
-        const seedProducts = [
-          {
-            id: 'prod-001',
-            name: 'Stanley Quencher H2.0 FlowState (40oz) - Pastel Pink',
-            category: 'Stanley',
-            description: 'The iconic Stanley Quencher in a stunning, bright pastel matte pink finish. Your perfect companion for premium all-day hydration. Comes with the modern FlowState™ 3-way lid.',
-            price: 1150000,
-            stock: 12,
-            image: '/pastel_pink_tumbler.png'
-          },
-          {
-            id: 'prod-002',
-            name: 'Stanley Quencher H2.0 (40oz) - Limited Edition Floral Watercolor',
-            category: 'Limited Edition',
-            description: 'An elegant limited-edition Stanley tumbler adorned with exquisite blush pink watercolor florals. Features an insulated double-wall vacuum stainless steel design. Intricately numbered.',
-            price: 1450000,
-            stock: 4,
-            image: '/floral_watercolor_tumbler.png'
-          },
-          {
-            id: 'prod-003',
-            name: 'Sakura Blossom Curated Gift Set Box',
-            category: 'Gift Set',
-            description: 'A beautifully-curated luxury boutique gift box. Includes a pastel pink tumbler, custom satin sleeping mask, vanilla orchid lavender aromatherapy candle, and a gold-stamped greeting card.',
-            price: 1950000,
-            stock: 6,
-            image: '/sakura_gift_box.png'
-          },
-          {
-            id: 'prod-004',
-            name: 'Handcrafted Blush Pink Leather Crossbody Strap',
-            category: 'Tumbler Accessories',
-            description: 'Carry your luxury tumbler in ultimate hands-free style. Lovingly hand-cut from premium full-grain Italian leather in a soft rose blush color, featuring beautiful, heavy brass clips.',
-            price: 380000,
-            stock: 20,
-            image: '/pink_leather_strap.png'
-          },
-          {
-            id: 'prod-005',
-            name: 'Stanley IceFlow Flip Straw Tumbler (30oz) - Soft Rose',
-            category: 'Stanley',
-            description: 'Designed for on-the-go luxury life. This beautiful soft rose tumbler features leakproof flip straw technology and an integrated folding carrying handle.',
-            price: 1050000,
-            stock: 8,
-            image: '/soft_rose_tumbler.png'
-          },
-          {
-            id: 'prod-006',
-            name: 'Rose Gold Metallic Stanley Accessory Charm Set',
-            category: 'Tumbler Accessories',
-            description: 'Dazzle up your Stanley Quencher. Premium metallic rose-gold personalized name tag and matching silicon straw cover shaped like a beautiful pink cherry blossom blossom.',
-            price: 180000,
-            stock: 15,
-            image: '/rose_gold_charms.png'
-          }
-        ];
-        for (const p of seedProducts) {
-          await setDoc(doc(db, 'products', p.id), p);
-        }
-      }
-
-      console.log('[DSI Database] Proses pengecekan & seeding Firebase selesai dengan aman! Cloud NoSQL database siap pakai penuh.');
-    } catch (err: any) {
-      throw new Error(`Firebase seeding failed: ${err.message || err}`);
-    }
-  }
 }
 
 /**
@@ -1516,48 +808,36 @@ export async function autoSeedSupabase(force = false) {
 export async function getDbDiagnostics() {
   const result = {
     isSupabaseEnabled,
-    isFirebaseEnabled,
     supabaseUrlConfigured: !!supabaseUrl,
     supabaseServiceRoleKeyConfigured: !!supabaseKey,
-    fallbackToSqlite: false,
     isVercel: !!process.env.VERCEL,
-    supabaseConnectionStatus: 'connected_and_healthy',
+    supabaseConnectionStatus: 'disabled' as 'disabled' | 'error' | 'connected_and_healthy',
     supabaseError: null as string | null,
-    sqliteType: 'none',
     catalogCount: 0
   };
 
-  const hasConfig = !!(supabaseUrl && supabaseKey && supabase);
-  if (supabaseConfigured && hasConfig) {
-    try {
-      const { data, error } = await supabase.from('products').select('id').limit(1);
-      if (error) throw error;
-      result.supabaseConnectionStatus = 'connected_and_healthy';
-      result.catalogCount = data ? data.length : 0;
-      isSupabaseEnabled = true; // Auto self-heal: enable Supabase if tables / connection restored!
-    } catch (err: any) {
-      result.supabaseConnectionStatus = 'error';
-      result.supabaseError = err?.message || String(err);
-      if (!hasSupabaseConfig) isSupabaseEnabled = false;
-    }
-    // Update the returned state to reflect verified health
-    result.isSupabaseEnabled = isSupabaseEnabled;
-  } else if (!supabaseConfigured && db) {
-    try {
-      const snap = await getDocs(collection(db, 'products'));
-      result.supabaseConnectionStatus = 'connected_and_healthy';
-      result.catalogCount = snap.size;
-    } catch (err: any) {
-      result.supabaseConnectionStatus = 'error';
-      result.supabaseError = err?.message || String(err);
-    }
-  } else if (supabaseConfigured) {
-    result.supabaseConnectionStatus = 'error';
-    result.supabaseError = 'Configured Supabase is unavailable.';
-  } else {
+  if (!hasSupabaseConfig || !supabase) {
     result.supabaseConnectionStatus = 'disabled';
+    result.supabaseError = supabaseConfigured
+      ? 'Supabase configuration is invalid.'
+      : 'Supabase is not configured.';
+    result.isSupabaseEnabled = false;
+    return result;
   }
 
+  try {
+    const { data, error } = await supabase.from('products').select('id').limit(1);
+    if (error) throw error;
+    result.supabaseConnectionStatus = 'connected_and_healthy';
+    result.catalogCount = data ? data.length : 0;
+    isSupabaseEnabled = true;
+  } catch (err: any) {
+    result.supabaseConnectionStatus = 'error';
+    result.supabaseError = err?.message || String(err);
+    isSupabaseEnabled = false;
+  }
+
+  result.isSupabaseEnabled = isSupabaseEnabled;
   return result;
 }
 
@@ -1574,7 +854,7 @@ export async function getSalesStats(): Promise<any> {
   // Calc aggregates
   let totalOrders = orders.length;
   let totalRevenue = 0;
-  
+
   // Monthly statistics mapping
   const monthsMap = new Map<string, { ordersCount: number; revenue: number }>();
   // Category mapping
@@ -1667,9 +947,9 @@ export async function getSalesStats(): Promise<any> {
 
     // Group monthly for bar chart
     const monthStr = !isValidDate
-      ? "Jun 2026" 
+      ? "Jun 2026"
       : orderDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-    
+
     const monthData = monthsMap.get(monthStr) || { ordersCount: 0, revenue: 0 };
     monthData.ordersCount += 1;
     monthData.revenue += order.total_price;
@@ -1757,26 +1037,8 @@ export async function addOrderNotificationLog(id: string, logMessage: string): P
     return logs;
   }
 
-  if (db) {
-    try {
-      const docRef = doc(db, 'orders', id);
-      const snap = await getDoc(docRef);
-      if (!snap.exists()) throw new Error('Order not found while recording notification status.');
-      let firestoreLogs: string[] = [];
-      const d = snap.data();
-      if (d && Array.isArray(d.notifications_log)) {
-        firestoreLogs = d.notifications_log;
-      }
-      firestoreLogs.push(formattedLog);
-      await setDoc(docRef, { notifications_log: firestoreLogs }, { merge: true });
-      return firestoreLogs;
-    } catch (err) {
-      throw new Error(`Firebase notification log update failed: ${(err as Error).message || err}`);
-    }
-  }
+
 
   throw new Error('No persistent database is configured for notification logging.');
 }
-
-// Database is lazily seeded during the first checkAndLazySeed call
 

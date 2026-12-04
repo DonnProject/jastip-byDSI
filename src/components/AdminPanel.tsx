@@ -59,7 +59,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [dbStatus, setDbStatus] = useState<{ isSupabaseEnabled: boolean; isFirebaseEnabled?: boolean; fallbackToSqlite: boolean } | null>(null);
+  const [dbStatus, setDbStatus] = useState<{ isSupabaseEnabled: boolean } | null>(null);
   const [syncingDb, setSyncingDb] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
 
@@ -1076,21 +1076,17 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                       <Database className="w-4 h-4 text-pink-400 shrink-0" /> Sistem Cloud & Sinkronisasi Database
                     </h4>
                     <p className="text-xs text-slate-400 mt-1">
-                      Kelola sinkronisasi real-time antara program Anda di AI Studio dan server basis data cloud utama (Firestore / Supabase)
+                      Kelola katalog yang tersimpan di basis data Supabase.
                     </p>
                   </div>
                   <div>
                     <span className={`px-3 py-1 rounded-full text-[10px] uppercase tracking-wider font-bold inline-block ${
-                      dbStatus && ((dbStatus.isSupabaseEnabled && !dbStatus.fallbackToSqlite) || dbStatus.isFirebaseEnabled)
+                      dbStatus?.isSupabaseEnabled
                         ? 'bg-emerald-50 text-emerald-600 border border-emerald-100'
                         : 'bg-amber-50 text-amber-600 border border-amber-100'
                     }`}>
                       {dbStatus 
-                        ? (dbStatus.isSupabaseEnabled && !dbStatus.fallbackToSqlite 
-                            ? 'Supabase Cloud Aktif' 
-                            : dbStatus.isFirebaseEnabled 
-                              ? 'Google Firestore Aktif' 
-                              : 'Database Tidak Tersedia')
+                        ? (dbStatus.isSupabaseEnabled ? 'Supabase Cloud Aktif' : 'Database Tidak Tersedia')
                         : 'Mendapatkan status...'}
                     </span>
                   </div>

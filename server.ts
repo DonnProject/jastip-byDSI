@@ -38,8 +38,6 @@ import {
   deleteTestimonial,
   isSupabaseEnabled,
   supabase,
-  isFirebaseEnabled,
-  fallbackToSqlite,
   getDbDiagnostics,
   autoSeedSupabase,
   getSalesStats
@@ -240,11 +238,7 @@ const ReceiptSchema = z.object({
 });
 
 app.get('/api/db-status', (req: Request, res: Response) => {
-  return res.json({
-    isSupabaseEnabled,
-    isFirebaseEnabled,
-    fallbackToSqlite
-  });
+  return res.json({ isSupabaseEnabled });
 });
 
 app.get('/api/db-diagnostics', authenticateAdmin, async (req: Request, res: Response) => {
