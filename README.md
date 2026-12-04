@@ -179,4 +179,4 @@ GitHub: https://github.com/DonnProject/jastip-byDSI
 ---
 
 **Jastip by DSI**  
-*Simplifying the Jastip Management Process.*
+*Developed by Dony*
