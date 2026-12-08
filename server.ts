@@ -4,6 +4,7 @@
  */
 
 import express, { Request, Response, NextFunction } from 'express';
+import { createServer as createHttpServer } from 'node:http';
 import { join } from 'path';
 import { existsSync } from 'fs';
 import crypto from 'crypto';
@@ -28,7 +29,11 @@ import {
   getOrderById,
   getTrackingHistoryForOrder,
   updateOrderStatus,
-  updateOrderPaymentReceipt,
+  createOrderOffer,
+  respondToOrderOffer,
+  cancelCustomerOrder,
+  submitOrderPayment,
+  verifyOrderPayment,
   setOrderTrackingTokenHash,
   deleteOrder,
   restoreOrder,
@@ -47,6 +52,7 @@ import { sendRateLimitUnavailable, SharedRateLimitStore } from './server-lib/sha
 import { createContentSecurityPolicyDirectives, parseHttpsOrigins } from './server-lib/security-policy.js';
 import { createTrackingToken, hashTrackingToken, toPublicOrder, validateReceiptBuffer, verifyTrackingToken } from './server-lib/order-security.js';
 import { PAYMENT_DETAILS } from './shared/payment.js';
+import { calculateOfferTotal, canAdminTransition, ORDER_STATUSES, type OrderStatus } from './shared/order-workflow.js';
 
 // Keep public routes available when the admin secret is missing, but fail closed on admin authentication.
 const resolvedJwtSecret = (process.env.JWT_SECRET || '').trim();
@@ -93,7 +99,8 @@ app.use(helmet({
       parseHttpsOrigins([
         process.env.CSP_IMAGE_ORIGINS || '',
         supabaseImageOrigin
-      ].filter(Boolean).join(','))
+      ].filter(Boolean).join(',')),
+      !productionRuntime
     )
   },
   crossOriginEmbedderPolicy: false,
@@ -220,17 +227,32 @@ const ProductSchema = z.object({
 });
 
 const OrderStatusSchema = z.object({
-  status: z.enum([
-    'Waiting for Payment',
-    'Paid',
-    'Ordered',
-    'In Transit',
-    'Arrived in Indonesia',
-    'Shipped',
-    'Completed'
-  ], { message: 'Status pesanan tidak valid' }),
+  status: z.enum(ORDER_STATUSES, { message: 'Status pesanan tidak valid' }),
   resi_number: z.string().trim().max(100).optional(),
   admin_notes: z.string().trim().max(1000).optional(),
+  cancel_reason: z.string().trim().max(500).optional(),
+});
+
+const OrderOfferSchema = z.object({
+  actual_unit_price: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  available_quantity: z.number().int().positive().max(50),
+  jastip_fee: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  additional_fee: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  notes: z.string().trim().max(1000).optional().default('')
+});
+
+const OfferResponseSchema = z.object({
+  offer_id: z.string().trim().min(1).max(100),
+  decision: z.enum(['accept', 'decline'])
+});
+
+const CancelOrderSchema = z.object({
+  reason: z.string().trim().max(500).optional().default('')
+});
+
+const PaymentVerificationSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().trim().max(1000).optional().default('')
 });
 
 const ReceiptSchema = z.object({
@@ -507,21 +529,90 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       order_code: createdOrder.order_code,
       product: createdOrder.product,
       quantity: createdOrder.quantity,
-      total_price: createdOrder.total_price,
+      estimated_unit_price: createdOrder.estimated_unit_price,
+      estimated_total: createdOrder.total_price,
       status: createdOrder.status,
       created_at: createdOrder.created_at
     };
     return res.status(201).json({ ...safeCreatedOrder, tracking_token: trackingToken });
 
   } catch (err: any) {
-    if (/stok produk tidak mencukupi/i.test(err.message || '')) {
-      return res.status(409).json({ error: 'Stok produk tidak mencukupi.' });
+    if (/jumlah pesanan tidak valid/i.test(err.message || '')) {
+      return res.status(400).json({ error: 'Jumlah pesanan tidak valid.' });
     }
     if (/produk tidak ditemukan/i.test(err.message || '')) {
       return res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan.' });
     }
     console.error('[Order Creation] Persistent transaction failed:', err);
     return res.status(503).json({ error: 'Database tidak tersedia; pesanan tidak dibuat. Silakan coba kembali.' });
+  }
+});
+
+// Admin confirms current availability and sends a final, versioned price offer.
+app.post('/api/orders/:id/offer', authenticateAdmin, async (req: Request, res: Response) => {
+  const parsed = OrderOfferSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  const offer = parsed.data;
+  try {
+    const total = calculateOfferTotal({
+      unitPrice: offer.actual_unit_price,
+      quantity: offer.available_quantity,
+      jastipFee: offer.jastip_fee,
+      additionalFee: offer.additional_fee
+    });
+    if (!Number.isSafeInteger(total)) return res.status(400).json({ error: 'Total penawaran tidak valid.' });
+    const result = await createOrderOffer({ order_id: req.params.id, ...offer });
+    if (!result?.order || !result?.offer) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    triggerOrderNotifications(result.order, 'OFFER');
+    return res.status(201).json(result);
+  } catch (err: any) {
+    const message = err.message || 'Gagal membuat penawaran harga.';
+    return res.status(/tidak ditemukan/i.test(message) ? 404 : /hanya dapat|tidak valid|jumlah tersedia/i.test(message) ? 409 : 500)
+      .json({ error: message });
+  }
+});
+
+// Customer response is authorized by the one-time-issued tracking bearer token.
+app.post('/api/orders/:id/respond-offer', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = OfferResponseSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  const token = req.header('X-Tracking-Token')?.trim() || '';
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  try {
+    await respondToOrderOffer({
+      order_id: req.params.id,
+      tracking_token_hash: hashTrackingToken(token),
+      offer_id: parsed.data.offer_id,
+      accept: parsed.data.decision === 'accept'
+    });
+    const updated = await getOrderByTrackingToken(hashTrackingToken(token));
+    if (!updated || updated.id !== req.params.id) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return res.json({ order: toPublicOrder(updated) });
+  } catch (err: any) {
+    const message = err.message || 'Gagal menyimpan jawaban penawaran.';
+    return res.status(/tidak ditemukan/i.test(message) ? 404 : 409).json({ error: message });
+  }
+});
+
+app.post('/api/orders/:id/cancel', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = CancelOrderSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  const token = req.header('X-Tracking-Token')?.trim() || '';
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  try {
+    await cancelCustomerOrder({
+      order_id: req.params.id,
+      tracking_token_hash: hashTrackingToken(token),
+      reason: parsed.data.reason
+    });
+    const updated = await getOrderByTrackingToken(hashTrackingToken(token));
+    if (!updated || updated.id !== req.params.id) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return res.json({ order: toPublicOrder(updated) });
+  } catch (err: any) {
+    const message = err.message || 'Pesanan tidak dapat dibatalkan.';
+    return res.status(/tidak ditemukan/i.test(message) ? 404 : 409).json({ error: message });
   }
 });
 
@@ -533,11 +624,23 @@ app.get('/api/orders', authenticateAdmin, async (req: Request, res: Response) =>
       const { payment_receipt_path: _receiptPath, tracking_token_hash: _tokenHash, ...safeOrder } = order;
       return {
         ...safeOrder,
+        payment_records: (order.payment_records || []).map(({ receipt_path: _paymentPath, ...payment }: any) => payment),
         payment_receipt: Boolean(order.payment_receipt_path || order.payment_receipt)
       };
     }));
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/orders/:id/history', authenticateAdmin, async (req: Request, res: Response) => {
+  try {
+    const order = await getOrderById(req.params.id);
+    if (!order || order.is_deleted) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    const history = await getTrackingHistoryForOrder(order.id);
+    return res.json(history.map(({ status, updated_at }) => ({ status, updated_at })));
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Gagal memuat riwayat pesanan.' });
   }
 });
 
@@ -604,9 +707,10 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
     });
 
     const safeQty = Math.max(1, Number(order.quantity) || 1);
-    const totalPriceNum = Number(order.total_price) || 0;
-    const itemPrice = totalPriceNum / safeQty;
-    const isUnpaid = order.status === 'Waiting for Payment';
+    const totalPriceNum = Number(order.final_total ?? order.total_price) || 0;
+    const itemPrice = Number(order.current_offer?.actual_unit_price ?? order.estimated_unit_price ?? (totalPriceNum / safeQty));
+    const canPay = order.status === 'awaiting_payment';
+    const isVerified = order.payment_status === 'verified';
     const safeOrderCode = escapeHtml(order.order_code);
     const safeProduct = escapeHtml(order.product);
 
@@ -742,7 +846,7 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
               <span>Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
             </div>
             <div class="flex justify-between text-xs font-black text-rose-600 pt-1 border-t border-double border-slate-300">
-              <span>${isUnpaid ? 'TOTAL TAGIHAN:' : 'TOTAL DIBAYAR:'}</span>
+              <span>${isVerified ? 'TOTAL DIBAYAR:' : 'TOTAL PENAWARAN:'}</span>
               <span>Rp ${totalPriceNum.toLocaleString('id-ID')}</span>
             </div>
           </div>
@@ -751,10 +855,10 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
           <div class="border-t border-dashed border-slate-200 my-4"></div>
 
           <!-- Payment Verification Shield -->
-          ${isUnpaid ? `
+          ${canPay ? `
           <div class="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-center space-y-1">
             <div class="text-amber-600 font-extrabold tracking-widest text-[9.5px] font-mono-custom uppercase flex items-center justify-center gap-1">
-              ⏳ PAYMENT STATUS: MENUNGGU PEMBAYARAN
+              ⏳ PAYMENT STATUS: SIAP DIBAYAR
             </div>
             <p class="text-[9.5px] leading-relaxed text-amber-800 font-light font-sans">
               Silakan selesaikan pembayaran ke ${escapeHtml(PAYMENT_DETAILS.bankName)} ${escapeHtml(PAYMENT_DETAILS.accountNumber)} a/n ${escapeHtml(PAYMENT_DETAILS.accountName)} dan unggah bukti transfer pada halaman lacak pesanan.
@@ -766,7 +870,7 @@ app.get('/api/orders/print/:code', trackingRateLimiter, async (req: Request, res
               🌟 PAYMENT STATUS: LUNAS 🌟
             </div>
             <p class="text-[9.5px] leading-relaxed text-emerald-800 font-light font-sans">
-              Transaksi Anda aman. Bukti transfer telah tervalidasi dan diarsipkan secara permanen oleh tim verified DSI.
+              ${isVerified ? 'Pembayaran telah diverifikasi oleh admin.' : `Status order saat ini: ${escapeHtml(order.status)}. Total ini belum dinyatakan lunas.`}
             </p>
           </div>
           `}
@@ -810,11 +914,15 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
   try {
     const existing = await getOrderById(req.params.id);
     if (!existing || existing.is_deleted) return res.status(404).json({ error: 'Order not found' });
+    if (!canAdminTransition(existing.status as OrderStatus, status as OrderStatus)) {
+      return res.status(409).json({ error: 'Transisi status pesanan tidak diizinkan.' });
+    }
     const result = await updateOrderStatus(
       req.params.id,
       status,
       resi_number !== undefined ? resi_number : (existing.resi_number || ''),
-      admin_notes !== undefined ? admin_notes : (existing.admin_notes || '')
+      admin_notes !== undefined ? admin_notes : (existing.admin_notes || ''),
+      parsed.data.cancel_reason || ''
     );
     const finalOrder = result?.order || result;
     if (!finalOrder) return res.status(404).json({ error: 'Order not found' });
@@ -822,18 +930,42 @@ app.put('/api/orders/:id/status', authenticateAdmin, async (req: Request, res: R
 
     // Trigger automated notifications if status transitioned to target status
     if (previousStatus !== status) {
-      if (status === 'Paid') {
+      if (status === 'processing') {
         triggerOrderNotifications(finalOrder, 'PAID');
-      } else if (status === 'Shipped') {
+      } else if (status === 'shipped') {
         triggerOrderNotifications(finalOrder, 'SHIPPED');
-      } else if (status === 'Completed') {
+      } else if (status === 'completed') {
         triggerOrderNotifications(finalOrder, 'COMPLETED');
       }
     }
 
     return res.json(finalOrder);
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    const message = err.message || 'Gagal memperbarui status pesanan.';
+    return res.status(/tidak ditemukan/i.test(message) ? 404 : /transisi|dibatalkan|alasan/i.test(message) ? 409 : 500)
+      .json({ error: message });
+  }
+});
+
+app.post('/api/orders/:id/payment-verification', authenticateAdmin, async (req: Request, res: Response) => {
+  const parsed = PaymentVerificationSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  if (parsed.data.decision === 'reject' && !parsed.data.note) {
+    return res.status(400).json({ error: 'Alasan penolakan bukti pembayaran wajib diisi.' });
+  }
+  try {
+    const result = await verifyOrderPayment({
+      order_id: req.params.id,
+      approve: parsed.data.decision === 'approve',
+      note: parsed.data.note
+    });
+    if (!result?.order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    if (result.order.status === 'processing') triggerOrderNotifications(result.order, 'PAID');
+    return res.json(result);
+  } catch (err: any) {
+    const message = err.message || 'Gagal memverifikasi pembayaran.';
+    return res.status(/tidak ditemukan/i.test(message) ? 404 : /menunggu verifikasi|tidak ditemukan/i.test(message) ? 409 : 500)
+      .json({ error: message });
   }
 });
 
@@ -877,7 +1009,7 @@ app.post(
     if (!verifyTrackingToken(tracking_token, existingOrder.tracking_token_hash)) {
       return res.status(403).json({ error: 'Token pelacakan tidak memiliki akses ke pesanan ini.' });
     }
-    if (existingOrder.status !== 'Waiting for Payment') {
+    if (existingOrder.status !== 'awaiting_payment' || existingOrder.current_offer?.status !== 'accepted') {
       return res.status(409).json({ error: 'Bukti pembayaran hanya dapat diunggah untuk pesanan yang menunggu pembayaran.' });
     }
     if (existingOrder.payment_receipt_path) {
@@ -901,11 +1033,11 @@ app.post(
       if (error) throw new Error(`Gagal membersihkan bukti pembayaran yang tidak tertaut: ${error.message}`);
     };
     try {
-      const updatedOrder = await updateOrderPaymentReceipt(req.params.id, filePath);
-      if (!updatedOrder) {
-        await removeUnlinkedReceipt();
-        return res.status(409).json({ error: 'Bukti pembayaran telah dikirim atau pesanan tidak lagi menunggu pembayaran.' });
-      }
+      await submitOrderPayment({
+        order_id: req.params.id,
+        tracking_token_hash: hashTrackingToken(tracking_token),
+        receipt_path: filePath
+      });
     } catch (error) {
       let latestOrder;
       try {
@@ -914,14 +1046,17 @@ app.post(
         console.error(`[Upload Receipt] Could not verify whether ${filePath} was linked; retaining the object:`, verificationError);
         throw error;
       }
-      if (latestOrder?.payment_receipt_path === filePath) {
-        return res.json({ success: true, payment_status: 'Menunggu verifikasi admin' });
+      const paymentWasRecorded = latestOrder?.payment_records?.some((payment: any) =>
+        payment.receipt_path === filePath && payment.status === 'submitted'
+      );
+      if (latestOrder?.payment_receipt_path === filePath && paymentWasRecorded) {
+        return res.json({ success: true, payment_status: 'Menunggu verifikasi admin', status: 'payment_verification' });
       }
       await removeUnlinkedReceipt();
       throw error;
     }
 
-    return res.json({ success: true, payment_status: 'Menunggu verifikasi admin' });
+    return res.json({ success: true, payment_status: 'Menunggu verifikasi admin', status: 'payment_verification' });
   } catch (err: any) {
     console.error('[Upload Receipt] Error:', err);
     const status = /token pelacakan|kepemilikan/i.test(err.message || '') ? 403 : 500;
@@ -1080,11 +1215,17 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
 async function bootstrap() {
   const isDev = process.env.NODE_ENV !== 'production';
+  const httpServer = createHttpServer(app);
 
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        // Share the Express listener so Codespaces only needs to forward port 3000.
+        // Vite otherwise opens a separate HMR socket on port 24678 in middleware mode.
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer }
+      },
       appType: 'spa'
     });
     app.use(vite.middlewares);
@@ -1098,8 +1239,8 @@ async function bootstrap() {
     console.log('[DSI Server] Loaded Production assets from built static directory.');
   }
 
-  const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  const PORT = Number(process.env.PORT || 3000);
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[DSI Server] Premium Shopping active at http://0.0.0.0:${PORT}`);
   });
 }

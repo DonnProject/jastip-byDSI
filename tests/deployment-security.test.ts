@@ -38,16 +38,22 @@ test('Supabase is the sole runtime database', async () => {
 test('production CSP avoids wildcard sources and only opts into AI Studio framing', () => {
   const productionPolicy = createContentSecurityPolicyDirectives(false);
   const previewPolicy = createContentSecurityPolicyDirectives(true, ['https://cdn.example.test']);
+  const developmentPolicy = createContentSecurityPolicyDirectives(false, [], true);
 
   for (const sources of Object.values(productionPolicy)) {
     assert.equal(sources.includes('*'), false);
   }
   assert.deepEqual(productionPolicy.scriptSrc, ["'self'", 'https://cdn.tailwindcss.com']);
+  assert.equal(productionPolicy.connectSrc.includes('wss://*.app.github.dev:*'), false);
+  assert.equal(productionPolicy.scriptSrc.includes("'unsafe-inline'"), false);
   assert.ok(productionPolicy.styleSrc.includes("'unsafe-inline'"));
   assert.deepEqual(productionPolicy.styleSrcAttr, ["'unsafe-inline'"]);
   assert.deepEqual(productionPolicy.frameAncestors, ["'self'"]);
   assert.deepEqual(previewPolicy.frameAncestors, ["'self'", 'https://aistudio.google.com']);
   assert.ok(previewPolicy.imgSrc.includes('https://cdn.example.test'));
+  assert.ok(developmentPolicy.scriptSrc.includes("'unsafe-inline'"));
+  assert.ok(developmentPolicy.connectSrc.includes('wss://*.app.github.dev:*'));
+  assert.ok(developmentPolicy.connectSrc.includes('ws://localhost:*'));
   assert.throws(() => parseHttpsOrigins('http://insecure.example.test'), /HTTPS origins only/);
 });
 

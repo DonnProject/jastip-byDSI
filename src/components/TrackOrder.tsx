@@ -13,45 +13,45 @@ import { TrackingStatus, statusLabels, categoryLabels } from '../types';
 import { PAYMENT_DETAILS } from '../../shared/payment';
 
 const STATUS_ORDER = [
-  TrackingStatus.WAITING_FOR_PAYMENT,
-  TrackingStatus.PAID,
-  TrackingStatus.ORDERED,
-  TrackingStatus.IN_TRANSIT,
-  TrackingStatus.ARRIVED_IN_INDONESIA,
+  TrackingStatus.PENDING_CONFIRMATION,
+  TrackingStatus.AWAITING_APPROVAL,
+  TrackingStatus.AWAITING_PAYMENT,
+  TrackingStatus.PAYMENT_VERIFICATION,
+  TrackingStatus.PROCESSING,
   TrackingStatus.SHIPPED,
   TrackingStatus.COMPLETED,
 ];
 
 const STATUS_METADATA = [
   {
-    status: TrackingStatus.WAITING_FOR_PAYMENT,
+    status: TrackingStatus.PENDING_CONFIRMATION,
+    label: 'Konfirmasi Admin',
+    est: 'Pemeriksaan produk',
+    icon: Search,
+  },
+  {
+    status: TrackingStatus.AWAITING_APPROVAL,
+    label: 'Persetujuan Penawaran',
+    est: 'Pilih setuju atau tolak',
+    icon: Info,
+  },
+  {
+    status: TrackingStatus.AWAITING_PAYMENT,
     label: 'Menunggu Pembayaran',
-    est: 'Konfirmasi setelah transfer',
+    est: 'Bayar setelah setuju',
     icon: CreditCard,
   },
   {
-    status: TrackingStatus.PAID,
-    label: 'Pembayaran Diterima',
-    est: 'Verifikasi dalam 1-12 jam',
+    status: TrackingStatus.PAYMENT_VERIFICATION,
+    label: 'Verifikasi Pembayaran',
+    est: 'Pemeriksaan admin',
     icon: CheckCircle,
   },
   {
-    status: TrackingStatus.ORDERED,
-    label: 'Dipesan Shopper',
-    est: 'Diproses dalam 1-3 hari',
+    status: TrackingStatus.PROCESSING,
+    label: 'Diproses',
+    est: 'Pesanan disiapkan',
     icon: ShoppingBag,
-  },
-  {
-    status: TrackingStatus.IN_TRANSIT,
-    label: 'Dalam Transit',
-    est: 'Kargo udara: 7-14 hari kerja',
-    icon: Truck,
-  },
-  {
-    status: TrackingStatus.ARRIVED_IN_INDONESIA,
-    label: 'Tiba di Indonesia',
-    est: 'Bea Cukai & Sortir: 2-4 hari',
-    icon: MapPin,
   },
   {
     status: TrackingStatus.SHIPPED,
@@ -110,6 +110,8 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [isInIframe, setIsInIframe] = useState(false);
   const [copiedInvoice, setCopiedInvoice] = useState(false);
+  const [offerActionLoading, setOfferActionLoading] = useState(false);
+  const [offerActionError, setOfferActionError] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -121,16 +123,15 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
   const handleCopyInvoiceText = () => {
     if (!orderData) return;
-    const itemsText = `${orderData.order.product} (x${orderData.order.quantity}) - Rp ${orderData.order.total_price.toLocaleString('id-ID')}`;
-    const paymentStatusLabel = orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT
-      ? 'MENUNGGU PEMBAYARAN'
-      : 'LUNAS (Terverifikasi)';
+    const invoiceTotal = Number(orderData.order.final_total ?? orderData.order.estimated_total ?? orderData.order.total_price ?? 0);
+    const itemsText = `${orderData.order.product} (x${orderData.order.current_offer?.quantity || orderData.order.quantity}) - Rp ${invoiceTotal.toLocaleString('id-ID')}`;
+    const paymentStatusLabel = orderData.order.payment_status === 'verified' ? 'Pembayaran terverifikasi' : orderData.order.payment_status === 'submitted' ? 'Menunggu verifikasi pembayaran' : orderData.order.payment_status === 'rejected' ? 'Bukti ditolak, unggah ulang' : orderData.order.status === TrackingStatus.AWAITING_PAYMENT ? 'Menunggu pembayaran' : 'Belum ditagihkan';
     const txt = `📋 STRUK BELANJA JASTIP byDSI\n` +
                 `===============================\n` +
                 `Kode Pesanan: ${orderData.order.order_code}\n` +
                 `Tanggal: ${new Date(orderData.order.created_at).toLocaleString('id-ID')}\n` +
                 `Produk: ${itemsText}\n` +
-                `Total Tagihan: Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n` +
+                `Total Penawaran: Rp ${invoiceTotal.toLocaleString('id-ID')}\n` +
                 `Status Pembayaran: ${paymentStatusLabel}\n` +
                 `===============================`;
     navigator.clipboard.writeText(txt);
@@ -168,6 +169,49 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
     }
   };
 
+  const handleOfferResponse = async (decision: 'accept' | 'decline') => {
+    const order = orderData?.order;
+    if (!order?.current_offer?.id) return;
+    setOfferActionLoading(true);
+    setOfferActionError(null);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/respond-offer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tracking-Token': code.trim() },
+        body: JSON.stringify({ offer_id: order.current_offer.id, decision })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Jawaban penawaran gagal disimpan.');
+      await handleSearch();
+    } catch (err: any) {
+      setOfferActionError(err.message || 'Jawaban penawaran gagal disimpan.');
+    } finally {
+      setOfferActionLoading(false);
+    }
+  };
+
+  const handleCancelOrder = async () => {
+    const order = orderData?.order;
+    if (!order) return;
+    if (!window.confirm('Batalkan permintaan jastip ini? Pesanan tidak dapat dilanjutkan setelah dibatalkan.')) return;
+    setOfferActionLoading(true);
+    setOfferActionError(null);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tracking-Token': code.trim() },
+        body: JSON.stringify({ reason: 'Customer requested cancellation.' })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Pesanan tidak dapat dibatalkan.');
+      await handleSearch();
+    } catch (err: any) {
+      setOfferActionError(err.message || 'Pesanan tidak dapat dibatalkan.');
+    } finally {
+      setOfferActionLoading(false);
+    }
+  };
+
   const handleCopyResi = (resi: string) => {
     navigator.clipboard.writeText(resi);
     setCopiedResi(true);
@@ -191,7 +235,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                  `• Kode Pesanan: ${orderData.order.order_code}\n` +
                  `• Produk: ${orderData.order.product}\n` +
                  `• Jumlah: ${orderData.order.quantity} pcs\n` +
-                 `• Total: Rp ${orderData.order.total_price.toLocaleString('id-ID')}\n` +
+                 `• ${orderData.order.final_total ? 'Total penawaran' : 'Estimasi awal (bukan tagihan)'}: Rp ${Number(orderData.order.final_total ?? orderData.order.estimated_total ?? orderData.order.total_price).toLocaleString('id-ID')}\n` +
                  `• Status: ${statusLabels[orderData.order.status as TrackingStatus] || orderData.order.status}\n\n` +
                  `Lacak perjalanan rilis eksklusif ini dari luar negeri melalui jastip-bydsi tracker di sini:\n${trackingUrl}`;
                  
@@ -377,72 +421,17 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
   // Map status to visual accents and icons in Indonesian
   const getStatusNode = (status: TrackingStatus) => {
-    switch (status) {
-      case TrackingStatus.WAITING_FOR_PAYMENT:
-        return {
-          color: 'text-amber-500 bg-amber-50 border-amber-200',
-          dotColor: 'bg-amber-500',
-          icon: <CreditCard className="w-5 h-5 text-amber-600" />,
-          title: 'Menunggu Pembayaran',
-          desc: 'Harap transfer pembayaran Anda ke rekening resmi Jastip byDSI untuk mengonfirmasi reservasi slot pre-order Anda.'
-        };
-      case TrackingStatus.PAID:
-        return {
-          color: 'text-teal-600 bg-teal-50 border-teal-200',
-          dotColor: 'bg-teal-500',
-          icon: <CheckCircle className="w-5 h-5 text-teal-600" />,
-          title: 'Pembayaran Diterima',
-          desc: 'Pembayaran Anda berhasil diverifikasi oleh tim administrasi kami. Slot pesanan Anda telah resmi terjamin.'
-        };
-      case TrackingStatus.ORDERED:
-        return {
-          color: 'text-blue-600 bg-blue-50 border-blue-200',
-          dotColor: 'bg-blue-500',
-          icon: <ShoppingBag className="w-5 h-5 text-blue-600" />,
-          title: 'Tumbler Berhasil Dipesan',
-          desc: 'Personal shopper kami di USA / Eropa telah membeli produk tumbler eksklusif pilihan Anda di butik resmi.'
-        };
-      case TrackingStatus.IN_TRANSIT:
-        return {
-          color: 'text-indigo-600 bg-indigo-50 border-indigo-200',
-          dotColor: 'bg-indigo-500',
-          icon: <Truck className="w-5 h-5 text-indigo-600" />,
-          title: 'Dalam Transit Pengiriman',
-          desc: 'Paket premium Anda telah berangkat dari gudang transit internasional kami dan sedang dalam penerbangan kargo ke Indonesia.'
-        };
-      case TrackingStatus.ARRIVED_IN_INDONESIA:
-        return {
-          color: 'text-purple-600 bg-purple-50 border-purple-200',
-          dotColor: 'bg-purple-500',
-          icon: <MapPin className="w-5 h-5 text-purple-600" />,
-          title: 'Tiba di Indonesia',
-          desc: 'Pesanan Anda telah lolos pemeriksaan bea cukai dengan sukses. Saat ini sedang berada di pusat sortir Jakarta untuk pengiriman lokal.'
-        };
-      case TrackingStatus.SHIPPED:
-        return {
-          color: 'text-rose-600 bg-rose-50 border-rose-200',
-          dotColor: 'bg-rose-500',
-          icon: <Package className="w-5 h-5 text-rose-600" />,
-          title: 'Dikirim ke Alamat Anda',
-          desc: 'Paket Anda telah diserahkan ke kurir ekspedisi domestik terpercaya. Bersiaplah menyambut paket tumbler idaman Anda!'
-        };
-      case TrackingStatus.COMPLETED:
-        return {
-          color: 'text-pink-600 bg-pink-50 border-pink-200',
-          dotColor: 'bg-pink-600',
-          icon: <CheckCheck className="w-5 h-5 text-pink-600" />,
-          title: 'Pesanan Sukses & Selesai',
-          desc: 'Pesanan telah sukses diterima di tangan Anda dengan aman! Terima kasih telah menggunakan jasa butik Jastip byDSI.'
-        };
-      default:
-        return {
-          color: 'text-gray-600 bg-gray-50 border-gray-200',
-          dotColor: 'bg-gray-500',
-          icon: <Package className="w-5 h-5 text-gray-600" />,
-          title: statusLabels[status] || status,
-          desc: 'Pembaruan status pelacakan baru.'
-        };
-    }
+    const copy: Record<TrackingStatus, { color: string; dotColor: string; icon: React.ReactNode; title: string; desc: string }> = {
+      [TrackingStatus.PENDING_CONFIRMATION]: { color: 'text-amber-600 bg-amber-50 border-amber-200', dotColor: 'bg-amber-500', icon: <Search className="w-5 h-5" />, title: 'Menunggu Konfirmasi Admin', desc: 'Admin sedang memeriksa ketersediaan produk dan harga aktual.' },
+      [TrackingStatus.AWAITING_APPROVAL]: { color: 'text-blue-600 bg-blue-50 border-blue-200', dotColor: 'bg-blue-500', icon: <Info className="w-5 h-5" />, title: 'Menunggu Persetujuan Penawaran', desc: 'Tinjau rincian penawaran, lalu setujui atau tolak.' },
+      [TrackingStatus.AWAITING_PAYMENT]: { color: 'text-amber-600 bg-amber-50 border-amber-200', dotColor: 'bg-amber-500', icon: <CreditCard className="w-5 h-5" />, title: 'Menunggu Pembayaran', desc: 'Penawaran telah disetujui. Silakan lakukan pembayaran sesuai total final.' },
+      [TrackingStatus.PAYMENT_VERIFICATION]: { color: 'text-indigo-600 bg-indigo-50 border-indigo-200', dotColor: 'bg-indigo-500', icon: <CheckCircle className="w-5 h-5" />, title: 'Verifikasi Pembayaran', desc: 'Bukti pembayaran sudah dikirim dan sedang diperiksa admin.' },
+      [TrackingStatus.PROCESSING]: { color: 'text-teal-600 bg-teal-50 border-teal-200', dotColor: 'bg-teal-500', icon: <ShoppingBag className="w-5 h-5" />, title: 'Pesanan Diproses', desc: 'Pembayaran terverifikasi dan pesanan sedang disiapkan.' },
+      [TrackingStatus.SHIPPED]: { color: 'text-rose-600 bg-rose-50 border-rose-200', dotColor: 'bg-rose-500', icon: <Truck className="w-5 h-5" />, title: 'Pesanan Dikirim', desc: 'Pesanan telah diserahkan kepada kurir.' },
+      [TrackingStatus.COMPLETED]: { color: 'text-emerald-600 bg-emerald-50 border-emerald-200', dotColor: 'bg-emerald-500', icon: <CheckCheck className="w-5 h-5" />, title: 'Pesanan Selesai', desc: 'Pesanan telah diterima. Terima kasih telah menggunakan Jastip byDSI.' },
+      [TrackingStatus.CANCELLED]: { color: 'text-slate-600 bg-slate-50 border-slate-200', dotColor: 'bg-slate-500', icon: <Info className="w-5 h-5" />, title: 'Pesanan Dibatalkan', desc: orderData?.order?.cancel_reason || 'Pesanan ini telah dibatalkan.' },
+    };
+    return copy[status];
   };
 
   return (
@@ -489,9 +478,7 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
       {/* Tracking Data results */}
       {orderData && (() => {
         const currentStatus = orderData.order.status as TrackingStatus;
-        const currentIndex = STATUS_ORDER.indexOf(currentStatus) !== -1 
-          ? STATUS_ORDER.indexOf(currentStatus) 
-          : 0;
+        const currentIndex = currentStatus === TrackingStatus.CANCELLED ? 0 : (STATUS_ORDER.indexOf(currentStatus) !== -1 ? STATUS_ORDER.indexOf(currentStatus) : 0);
 
         return (
           <div className="space-y-8 animate-fade-in">
@@ -656,9 +643,9 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
 
                   <div className="border-t border-slate-50 pt-5 mt-6 flex flex-col gap-3">
                     <div>
-                      <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">Total Transaksi</span>
+                      <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-1 font-mono">{orderData.order.final_total != null ? 'Total Penawaran Final' : 'Estimasi Awal (Bukan Tagihan)'}</span>
                       <p className="text-2xl font-semibold text-rose-500 tracking-wide font-mono">
-                        Rp {orderData.order.total_price.toLocaleString('id-ID')}
+                        Rp {Number(orderData.order.final_total ?? orderData.order.estimated_total ?? orderData.order.total_price).toLocaleString('id-ID')}
                       </p>
                       <p className="text-[10px] font-light text-slate-400 mt-1">
                         Dipesan tanggal: {formatIndonesianDate(orderData.order.created_at)}
@@ -763,154 +750,15 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                   )}
                 </div>
 
-                {/* Unggah Bukti Transfer & Payment Guidelines (Dukungan Pembayaran & Unggah Bukti) */}
-                <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm space-y-6">
-                  <div>
-                    <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800 mb-2 flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-pink-400" /> Kemitraan Pembayaran & Konfirmasi
-                    </h4>
-                    <p className="text-xs font-light text-slate-500 leading-relaxed">
-                      Guna menjamin ketersediaan slot pre-order butik eksklusif Anda, harap lakukan transfer pembayaran penuh ke rekening resmi di bawah ini:
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                    {/* Bank Coordinates */}
-                    <div className="font-mono bg-slate-50 border border-slate-100 rounded-xl p-4 text-slate-700 text-xs space-y-1.5">
-                      <p className="text-[10px] font-bold text-slate-400 tracking-wider font-sans">DETAIL REKENING BCA</p>
-                      <p><strong>Nama Bank:</strong> {PAYMENT_DETAILS.bankName}</p>
-                      <p><strong>Nomor Rekening:</strong> {PAYMENT_DETAILS.accountNumber}</p>
-                      <p><strong>Atas Nama:</strong> {PAYMENT_DETAILS.accountName}</p>
-                      <p><strong>Jumlah:</strong> <span className="font-semibold text-rose-500 bg-rose-50/50 px-1 rounded">Rp {orderData.order.total_price.toLocaleString('id-ID')}</span></p>
-                    </div>
-
-                    {/* Upload Section */}
-                    <div className="flex flex-col justify-center">
-                      {orderData.order.has_payment_receipt ? (
-                        <div className="bg-emerald-50/30 border border-emerald-100 rounded-xl p-4 text-center space-y-2.5">
-                          {orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
-                            <>
-                              <div className="flex items-center justify-center gap-1.5 text-amber-600 font-bold text-xs mb-1 bg-amber-50 py-1.5 px-3 rounded-full border border-amber-100 w-fit mx-auto">
-                                <Info className="w-4 h-4 text-amber-500 animate-pulse" /> BUKTI SEDANG DITINJAU
-                              </div>
-                              <p className="text-[10px] text-slate-500 font-light">
-                                Snapshot bukti transfer Anda terarsip aman. Tim byDSI Sourcing Hub sedang meninjau & memverifikasi transaksi.
-                              </p>
-                            </>
-                          ) : (
-                            <>
-                              <div className="flex items-center justify-center gap-1.5 text-emerald-700 font-extrabold text-xs mb-1 bg-emerald-100/85 py-1.5 px-3 rounded-full border border-emerald-200 w-fit mx-auto">
-                                <CheckCircle className="w-4 h-4 text-emerald-600" /> BUKTI TRANSFER TERVERIFIKASI
-                              </div>
-                              <p className="text-[10px] text-emerald-600 font-medium">
-                                Terima kasih! Pembayaran Anda telah terverifikasi penuh oleh admin. Pesanan Anda diproses ke tahap berikutnya.
-                              </p>
-                            </>
-                          )}
-                          
-                          <div className="pt-2 flex flex-col sm:flex-row gap-2">
-                            <a
-                              href={`https://wa.me/6285649059650?text=${encodeURIComponent(
-                                `Halo Admin Jastip byDSI! Saya telah mengunggah bukti pembayaran untuk pesanan ${orderData.order.order_code} sebesar Rp ${orderData.order.total_price.toLocaleString('id-ID')}. Mohon verifikasi.`
-                              )}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" /> Kirim Bukti ke WA
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => setShowInvoiceModal(true)}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-pink-100 hover:bg-pink-200 text-pink-700 rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95 border border-pink-200"
-                            >
-                              <Printer className="w-3.5 h-3.5 text-pink-500" /> Cetak Struk
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <p className="text-[11px] font-semibold text-slate-700">Lampirkan Bukti Transfer Anda:</p>
-
-                          {receiptError && (
-                            <div className="bg-red-50 text-red-600 border border-red-100 rounded-xl p-2.5 text-[11px]">
-                              {receiptError}
-                            </div>
-                          )}
-                          
-                          <div 
-                            onDragOver={handleDragOver}
-                            onDragLeave={handleDragLeave}
-                            onDrop={handleDrop}
-                            className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center ${dragOver ? 'border-pink-400 bg-pink-50/20' : receiptFile ? 'border-pink-300 bg-pink-50/5' : 'border-slate-200 hover:border-pink-200'}`}
-                          >
-                            <input
-                              id="payment-receipt-upload"
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={handleReceiptChange}
-                            />
-                            <label htmlFor="payment-receipt-upload" className="w-full h-full block cursor-pointer">
-                              {receiptFile ? (
-                                <div className="space-y-2">
-                                  <FileText className="w-5 h-5 text-pink-400 mx-auto animate-bounce" />
-                                  <p className="text-[10px] font-medium text-slate-700 truncate max-w-[160px] mx-auto">File Terpilih Siap Dikirim</p>
-                                </div>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  <UploadCloud className="w-6 h-6 text-slate-400 mx-auto" />
-                                  <p className="text-[10px] font-medium text-slate-600">Seret file atau klik untuk unggah</p>
-                                  <p className="text-[9px] text-slate-400 font-light">PNG, JPG, JPEG (Max 5MB)</p>
-                                </div>
-                              )}
-                            </label>
-                          </div>
-
-                          {receiptFile ? (
-                            <div className="flex gap-2">
-                              <button
-                                id="cancel-receipt-btn"
-                                type="button"
-                                onClick={() => { setReceiptFile(null); setReceiptError(null); }}
-                                className="w-1/3 border border-slate-200 text-slate-500 hover:text-slate-700 py-2 rounded-lg text-[10px] font-semibold uppercase tracking-wider transition-all cursor-pointer"
-                              >
-                                Batal
-                              </button>
-                              <button
-                                id="submit-receipt-btn"
-                                type="button"
-                                onClick={handleReceiptUpload}
-                                disabled={uploadingReceipt}
-                                className="w-2/3 bg-pink-400 hover:bg-pink-500 text-white font-semibold py-2 rounded-lg text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 hover:shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-                              >
-                                {uploadingReceipt ? 'Sedang Mengirim...' : <><Check className="w-3.5 h-3.5" /> Kirim Bukti</>}
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="relative flex py-0.5 items-center">
-                                <div className="flex-grow border-t border-slate-100"></div>
-                                <span className="flex-shrink mx-2.5 text-slate-400 font-mono text-[9px] uppercase tracking-wider">Atau</span>
-                                <div className="flex-grow border-t border-slate-100"></div>
-                              </div>
-
-                              <a
-                                href={`https://wa.me/6285649059650?text=${encodeURIComponent(
-                                  `Halo Admin Jastip byDSI! Saya ingin mengonfirmasi pembayaran pesanan ${orderData.order.order_code} sebesar Rp ${orderData.order.total_price.toLocaleString('id-ID')}. Saya akan mengirim bukti transfer melalui WhatsApp ini.`
-                                )}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer shadow-2xs active:scale-95"
-                              >
-                                <MessageSquare className="w-3.5 h-3.5" /> Konfirmasi via WhatsApp
-                              </a>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                <div className="bg-white border border-pink-50 rounded-2xl p-6 md:p-8 shadow-sm space-y-5">
+                  <h4 className="text-sm font-bold tracking-widest uppercase text-slate-800">Tahap Pesanan</h4>
+                  {offerActionError && <p role="alert" className="text-sm text-red-600 bg-red-50 p-3 rounded-xl">{offerActionError}</p>}
+                  {orderData.order.status === TrackingStatus.PENDING_CONFIRMATION && <div className="space-y-3"><p className="text-sm text-slate-600">Permintaan diterima. Admin sedang memeriksa ketersediaan dan harga aktual. Harga katalog hanya estimasi.</p><button disabled={offerActionLoading} onClick={handleCancelOrder} className="px-4 py-2 rounded-lg border text-sm">Batalkan permintaan</button></div>}
+                  {orderData.order.status === TrackingStatus.AWAITING_APPROVAL && orderData.order.current_offer && <div className="space-y-4 text-sm"><p>Admin menawarkan harga final berikut. Pembayaran belum diperlukan sampai kamu menyetujuinya.</p><div className="rounded-xl bg-slate-50 p-4 space-y-2"><p>{orderData.order.product} × {orderData.order.current_offer.quantity}</p><p>Harga aktual: Rp {Number(orderData.order.current_offer.actual_unit_price).toLocaleString('id-ID')} / unit</p><p>Biaya jastip: Rp {Number(orderData.order.current_offer.jastip_fee).toLocaleString('id-ID')}</p><p>Biaya tambahan: Rp {Number(orderData.order.current_offer.additional_fee).toLocaleString('id-ID')}</p><p className="font-bold text-rose-600">Total final: Rp {Number(orderData.order.current_offer.final_total).toLocaleString('id-ID')}</p>{orderData.order.current_offer.notes && <p>Catatan: {orderData.order.current_offer.notes}</p>}</div><div className="flex gap-3"><button disabled={offerActionLoading} onClick={() => handleOfferResponse('accept')} className="flex-1 bg-emerald-600 text-white rounded-xl px-4 py-3">Setujui penawaran</button><button disabled={offerActionLoading} onClick={() => handleOfferResponse('decline')} className="flex-1 border border-rose-200 text-rose-600 rounded-xl px-4 py-3">Tolak</button></div></div>}
+                  {orderData.order.status === TrackingStatus.AWAITING_PAYMENT && <div className="grid gap-5 md:grid-cols-2"><div className="font-mono bg-slate-50 border rounded-xl p-4 text-xs space-y-2"><p className="font-bold">DETAIL REKENING</p><p>{PAYMENT_DETAILS.bankName}</p><p>Rekening: {PAYMENT_DETAILS.accountNumber}</p><p>a/n {PAYMENT_DETAILS.accountName}</p><p className="font-bold text-rose-600">Total: Rp {Number(orderData.order.final_total).toLocaleString('id-ID')}</p>{orderData.order.payment_rejection_reason && <p className="text-red-600">Bukti sebelumnya ditolak: {orderData.order.payment_rejection_reason}</p>}</div><div className="space-y-3"><p className="text-sm">Unggah bukti pembayaran untuk diverifikasi admin.</p>{receiptError && <p className="text-sm text-red-600">{receiptError}</p>}<input type="file" accept="image/*" onChange={handleReceiptChange} />{receiptFile && <button disabled={uploadingReceipt} onClick={handleReceiptUpload} className="w-full bg-pink-500 text-white rounded-xl px-4 py-3">{uploadingReceipt ? 'Mengirim…' : 'Kirim bukti pembayaran'}</button>}</div></div>}
+                  {orderData.order.status === TrackingStatus.PAYMENT_VERIFICATION && <p className="text-sm text-indigo-700">Bukti pembayaran telah diterima dan menunggu verifikasi admin.</p>}
+                  {[TrackingStatus.PROCESSING, TrackingStatus.SHIPPED, TrackingStatus.COMPLETED].includes(orderData.order.status) && <p className="text-sm text-emerald-700">Pembayaran terverifikasi. {statusLabels[orderData.order.status as TrackingStatus]}</p>}
+                  {orderData.order.status === TrackingStatus.CANCELLED && <p className="text-sm text-slate-600">Pesanan dibatalkan. {orderData.order.cancel_reason || ''}</p>}
                 </div>
               </div>
 
@@ -1003,11 +851,11 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                     <div className="flex justify-between">
                       <span className="font-medium text-slate-800">{orderData.order.product}</span>
                       <span className="font-semibold text-slate-800 shrink-0">
-                        Rp {orderData.order.total_price.toLocaleString('id-ID')}
+                        Rp {Number(orderData.order.final_total ?? orderData.order.estimated_total ?? orderData.order.total_price).toLocaleString('id-ID')}
                       </span>
                     </div>
                     <div className="text-[9px] text-slate-400">
-                      Spesifikasi: 100% Produk Autentik • Qty: {orderData.order.quantity} x Rp {(orderData.order.total_price / orderData.order.quantity).toLocaleString('id-ID')}
+                      Qty: {orderData.order.current_offer?.quantity || orderData.order.quantity} × Rp {Number(orderData.order.current_offer?.actual_unit_price ?? orderData.order.estimated_unit_price ?? 0).toLocaleString('id-ID')}
                     </div>
                   </div>
                 </div>
@@ -1017,27 +865,19 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                 {/* Subtotals & Taxes */}
                 <div className="space-y-1 text-[10px] text-slate-600">
                   <div className="flex justify-between">
-                    <span>SUBTOTAL BELANJA :</span>
-                    <span>Rp {orderData.order.total_price.toLocaleString('id-ID')}</span>
+                    <span>{orderData.order.current_offer ? 'HARGA ITEM :' : 'ESTIMASI KATALOG :'}</span>
+                    <span>Rp {Number(orderData.order.current_offer ? orderData.order.current_offer.actual_unit_price * orderData.order.current_offer.quantity : orderData.order.estimated_total ?? orderData.order.total_price).toLocaleString('id-ID')}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>BEA MASUK & IMPORT TAX :</span>
-                    <span>Rp 0</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>SOP & LOGISTICS COURIER :</span>
-                    <span>DITANGGUNG BARANG</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>PENGIRIMAN LOGISTIK :</span>
-                    <span className="text-emerald-600 font-semibold uppercase">GRATIS PROTEKSI</span>
-                  </div>
+                  {orderData.order.current_offer && <>
+                    <div className="flex justify-between"><span>BIAYA JASTIP :</span><span>Rp {Number(orderData.order.current_offer.jastip_fee).toLocaleString('id-ID')}</span></div>
+                    <div className="flex justify-between"><span>BIAYA TAMBAHAN :</span><span>Rp {Number(orderData.order.current_offer.additional_fee).toLocaleString('id-ID')}</span></div>
+                  </>}
 
                   <div className="w-full border-t border-slate-200 my-2"></div>
 
                   <div className="flex justify-between text-xs font-bold text-slate-800">
-                    <span>TOTAL BAYAR :</span>
-                    <span className="text-rose-600">Rp {orderData.order.total_price.toLocaleString('id-ID')}</span>
+                    <span>{orderData.order.final_total != null ? 'TOTAL PENAWARAN :' : 'ESTIMASI (BUKAN TAGIHAN) :'}</span>
+                    <span className="text-rose-600">Rp {Number(orderData.order.final_total ?? orderData.order.estimated_total ?? orderData.order.total_price).toLocaleString('id-ID')}</span>
                   </div>
                 </div>
 
@@ -1046,10 +886,10 @@ export default function TrackOrder({ orderCode }: OrderTimelineProps) {
                 {/* PAYMENT STATUS MARK */}
                 <div className="text-center py-2 border border-slate-300/50 rounded-xl bg-white/60 space-y-1">
                   <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS TRANSAKSI</p>
-                  {orderData.order.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
-                    <span className="text-xs font-extrabold text-amber-500 uppercase font-mono tracking-widest animate-pulse">
-                      ● MENUNGGU TRANSFER
-                    </span>
+                  {orderData.order.payment_status === 'verified' ? (
+                    <span className="text-xs font-extrabold text-emerald-600 uppercase font-mono tracking-widest">● PEMBAYARAN TERVERIFIKASI</span>
+                  ) : orderData.order.status === TrackingStatus.AWAITING_PAYMENT ? (
+                    <span className="text-xs font-extrabold text-amber-500 uppercase font-mono tracking-widest animate-pulse">● MENUNGGU TRANSFER</span>
                   ) : (
                     <span className="text-xs font-extrabold text-emerald-600 uppercase font-mono tracking-widest">
                       ✔ LUNAS & BERHASIL DIVERIFIKASI

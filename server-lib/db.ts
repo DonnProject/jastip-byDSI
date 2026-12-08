@@ -397,7 +397,6 @@ export async function createOrder(o: {
   created_at: string;
 }): Promise<any> {
   assertPersistentDatabase();
-  const initialStatus = 'Waiting for Payment';
   if (isSupabaseEnabled && supabase) {
     try {
       const { data, error } = await supabase.rpc('create_order_atomic', {
@@ -424,6 +423,123 @@ export async function createOrder(o: {
   throw new Error('No persistent database is configured; the order was not accepted.');
 }
 
+export async function createOrderOffer(input: {
+  order_id: string;
+  actual_unit_price: number;
+  available_quantity: number;
+  jastip_fee: number;
+  additional_fee: number;
+  notes: string;
+}): Promise<any> {
+  assertPersistentDatabase();
+  const { data, error } = await supabase.rpc('admin_create_order_offer', {
+    p_order_id: input.order_id,
+    p_actual_unit_price: input.actual_unit_price,
+    p_available_quantity: input.available_quantity,
+    p_jastip_fee: input.jastip_fee,
+    p_additional_fee: input.additional_fee,
+    p_notes: input.notes,
+    p_updated_at: new Date().toISOString()
+  });
+  if (error) throw new Error(`Supabase could not save the order offer: ${error.message}`);
+  return data;
+}
+
+export async function respondToOrderOffer(input: {
+  order_id: string;
+  tracking_token_hash: string;
+  offer_id: string;
+  accept: boolean;
+}): Promise<any> {
+  assertPersistentDatabase();
+  const { data, error } = await supabase.rpc('customer_respond_to_order_offer', {
+    p_order_id: input.order_id,
+    p_tracking_token_hash: input.tracking_token_hash,
+    p_offer_id: input.offer_id,
+    p_accept: input.accept,
+    p_updated_at: new Date().toISOString()
+  });
+  if (error) throw new Error(`Supabase could not record the offer response: ${error.message}`);
+  return data;
+}
+
+export async function cancelCustomerOrder(input: {
+  order_id: string;
+  tracking_token_hash: string;
+  reason: string;
+}): Promise<any> {
+  assertPersistentDatabase();
+  const { data, error } = await supabase.rpc('customer_cancel_order', {
+    p_order_id: input.order_id,
+    p_tracking_token_hash: input.tracking_token_hash,
+    p_reason: input.reason,
+    p_updated_at: new Date().toISOString()
+  });
+  if (error) throw new Error(`Supabase could not cancel the order: ${error.message}`);
+  return data;
+}
+
+export async function submitOrderPayment(input: {
+  order_id: string;
+  tracking_token_hash: string;
+  receipt_path: string;
+}): Promise<any> {
+  assertPersistentDatabase();
+  const { data, error } = await supabase.rpc('submit_order_payment', {
+    p_order_id: input.order_id,
+    p_tracking_token_hash: input.tracking_token_hash,
+    p_receipt_path: input.receipt_path,
+    p_updated_at: new Date().toISOString()
+  });
+  if (error) throw new Error(`Supabase could not submit the payment: ${error.message}`);
+  return data;
+}
+
+export async function verifyOrderPayment(input: {
+  order_id: string;
+  approve: boolean;
+  note: string;
+}): Promise<any> {
+  assertPersistentDatabase();
+  const { data, error } = await supabase.rpc('admin_verify_order_payment', {
+    p_order_id: input.order_id,
+    p_approve: input.approve,
+    p_note: input.note,
+    p_updated_at: new Date().toISOString()
+  });
+  if (error) throw new Error(`Supabase could not verify the payment: ${error.message}`);
+  return data;
+}
+
+async function attachOrderDetails(orders: any[]): Promise<any[]> {
+  if (!orders.length) return orders;
+  const ids = orders.map((order) => order.id);
+  const [itemsResult, offersResult, paymentsResult] = await Promise.all([
+    supabase.from('order_items').select('*').in('order_id', ids),
+    supabase.from('order_offers').select('*').in('order_id', ids).order('version', { ascending: true }),
+    supabase.from('payment_records').select('*').in('order_id', ids).order('created_at', { ascending: true })
+  ]);
+  for (const result of [itemsResult, offersResult, paymentsResult]) {
+    if (result.error) throw new Error(`Supabase order detail lookup failed: ${result.error.message}`);
+  }
+  const itemsByOrder = new Map<string, any[]>();
+  const offersByOrder = new Map<string, any[]>();
+  const paymentsByOrder = new Map<string, any[]>();
+  for (const item of itemsResult.data || []) itemsByOrder.set(item.order_id, [...(itemsByOrder.get(item.order_id) || []), item]);
+  for (const offer of offersResult.data || []) offersByOrder.set(offer.order_id, [...(offersByOrder.get(offer.order_id) || []), offer]);
+  for (const payment of paymentsResult.data || []) paymentsByOrder.set(payment.order_id, [...(paymentsByOrder.get(payment.order_id) || []), payment]);
+  return orders.map((order) => {
+    const orderOffers = offersByOrder.get(order.id) || [];
+    return {
+      ...order,
+      order_items: itemsByOrder.get(order.id) || [],
+      order_offers: orderOffers,
+      current_offer: orderOffers.find((offer) => offer.id === order.current_offer_id) || null,
+      payment_records: paymentsByOrder.get(order.id) || []
+    };
+  });
+}
+
 export async function decrementProductStock(productId: string, quantity: number): Promise<void> {
   throw new Error('Stock must be reserved atomically while creating an order; standalone decrement is disabled.');
 }
@@ -443,7 +559,7 @@ export async function getAllOrders(): Promise<any[]> {
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      return data || [];
+      return attachOrderDetails(data || []);
     } catch (err) {
       throw new Error(`Supabase order listing failed: ${(err as Error).message || err}`);
     }
@@ -466,7 +582,7 @@ export async function getOrderByCode(code: string): Promise<any> {
       if (error) throw error;
       const order = (data && data.length > 0) ? data[0] : null;
       if (order && order.is_deleted) return null;
-      return order;
+      return order ? (await attachOrderDetails([order]))[0] : null;
     } catch (err) {
       throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
@@ -484,6 +600,7 @@ export async function getOrderByTrackingToken(trackingTokenHash: string): Promis
       .eq('is_deleted', false)
       .maybeSingle();
     if (error) throw new Error(`Supabase tracking lookup failed: ${error.message}`);
+    return data ? (await attachOrderDetails([data]))[0] : null;
     return data || null;
   }
 
@@ -517,7 +634,7 @@ export async function getOrderById(id: string): Promise<any> {
         .select('*')
         .eq('id', id);
       if (error) throw error;
-      return (data && data.length > 0) ? data[0] : null;
+      return (data && data.length > 0) ? (await attachOrderDetails([data[0]]))[0] : null;
     } catch (err) {
       throw new Error(`Supabase order lookup failed: ${(err as Error).message || err}`);
     }
@@ -545,7 +662,7 @@ export async function getTrackingHistoryForOrder(orderId: string): Promise<any[]
   throw new Error('No persistent database is configured for tracking history.');
 }
 
-export async function updateOrderStatus(id: string, status: string, resi: string, notes: string): Promise<any> {
+export async function updateOrderStatus(id: string, status: string, resi: string, notes: string, cancelReason = ''): Promise<any> {
   assertPersistentDatabase();
   if (isSupabaseEnabled && supabase) {
     const { data, error } = await supabase.rpc('admin_update_order_status', {
@@ -553,6 +670,7 @@ export async function updateOrderStatus(id: string, status: string, resi: string
       p_status: status,
       p_resi_number: resi,
       p_admin_notes: notes,
+      p_cancel_reason: cancelReason,
       p_updated_at: new Date().toISOString()
     });
     if (error) throw new Error(`Supabase status update failed: ${error.message}`);
@@ -881,13 +999,14 @@ export async function getSalesStats(): Promise<any> {
 
   // Status mapping
   const ordersByStatus: Record<string, number> = {
-    'Waiting for Payment': 0,
-    'Paid': 0,
-    'Ordered': 0,
-    'In Transit': 0,
-    'Arrived in Indonesia': 0,
-    'Shipped': 0,
-    'Completed': 0
+    pending_confirmation: 0,
+    awaiting_approval: 0,
+    awaiting_payment: 0,
+    payment_verification: 0,
+    processing: 0,
+    shipped: 0,
+    completed: 0,
+    cancelled: 0
   };
 
   // Daily orders (last 30 days)
@@ -903,7 +1022,9 @@ export async function getSalesStats(): Promise<any> {
   }
 
   for (const order of orders) {
-    totalRevenue += order.total_price;
+    const isPaid = order.payment_status === 'verified' || ['processing', 'shipped', 'completed'].includes(order.status);
+    const recognizedRevenue = isPaid ? Number(order.final_total ?? order.total_price) || 0 : 0;
+    totalRevenue += recognizedRevenue;
 
     const orderDate = new Date(order.created_at);
     const isValidDate = !Number.isNaN(orderDate.getTime());
@@ -913,10 +1034,10 @@ export async function getSalesStats(): Promise<any> {
       const oYear = orderDate.getFullYear();
       const oMonth = orderDate.getMonth();
       if (oYear === currentYear && oMonth === currentMonth) {
-        currentMonthRevenue += order.total_price;
+        currentMonthRevenue += recognizedRevenue;
         currentMonthOrders += 1;
       } else if (oYear === prevYear && oMonth === prevMonth) {
-        previousMonthRevenue += order.total_price;
+        previousMonthRevenue += recognizedRevenue;
         previousMonthOrders += 1;
       }
     }
@@ -930,7 +1051,7 @@ export async function getSalesStats(): Promise<any> {
       if (dailyMap.has(dateStr)) {
         const dayData = dailyMap.get(dateStr)!;
         dayData.ordersCount += 1;
-        dayData.revenue += order.total_price;
+        dayData.revenue += recognizedRevenue;
         dailyMap.set(dateStr, dayData);
       }
     }
@@ -952,18 +1073,20 @@ export async function getSalesStats(): Promise<any> {
 
     const monthData = monthsMap.get(monthStr) || { ordersCount: 0, revenue: 0 };
     monthData.ordersCount += 1;
-    monthData.revenue += order.total_price;
+    monthData.revenue += recognizedRevenue;
     monthsMap.set(monthStr, monthData);
 
     // Group by category based on mapped product category
-    const matchedCategory = productMap.get(order.product) || 'Other';
-    categoryMap.set(matchedCategory, (categoryMap.get(matchedCategory) || 0) + Number(order.quantity));
+    if (isPaid) {
+      const matchedCategory = productMap.get(order.product) || 'Other';
+      categoryMap.set(matchedCategory, (categoryMap.get(matchedCategory) || 0) + Number(order.quantity));
 
-    // Group by popular products
-    const currentPop = popularMap.get(order.product) || { salesCount: 0, revenue: 0 };
-    currentPop.salesCount += Number(order.quantity);
-    currentPop.revenue += order.total_price;
-    popularMap.set(order.product, currentPop);
+      // Sales metrics include only orders whose payment has been verified.
+      const currentPop = popularMap.get(order.product) || { salesCount: 0, revenue: 0 };
+      currentPop.salesCount += Number(order.quantity);
+      currentPop.revenue += recognizedRevenue;
+      popularMap.set(order.product, currentPop);
+    }
   }
 
   // Parse structures

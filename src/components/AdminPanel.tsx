@@ -25,11 +25,11 @@ interface AdminPanelProps {
 const CATEGORIES: CategoryType[] = ['Stanley', 'Gift Set', 'Limited Edition', 'Tumbler Accessories'];
 
 const STATUS_ORDER = [
-  TrackingStatus.WAITING_FOR_PAYMENT,
-  TrackingStatus.PAID,
-  TrackingStatus.ORDERED,
-  TrackingStatus.IN_TRANSIT,
-  TrackingStatus.ARRIVED_IN_INDONESIA,
+  TrackingStatus.PENDING_CONFIRMATION,
+  TrackingStatus.AWAITING_APPROVAL,
+  TrackingStatus.AWAITING_PAYMENT,
+  TrackingStatus.PAYMENT_VERIFICATION,
+  TrackingStatus.PROCESSING,
   TrackingStatus.SHIPPED,
   TrackingStatus.COMPLETED,
 ];
@@ -118,7 +118,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   
   // Detailed Status Form States (for custom notes and tracking numbers)
   const [detailedStatusOrder, setDetailedStatusOrder] = useState<Order | null>(null);
-  const [dstStatus, setDstStatus] = useState<TrackingStatus>(TrackingStatus.WAITING_FOR_PAYMENT);
+  const [dstStatus, setDstStatus] = useState<TrackingStatus>(TrackingStatus.PENDING_CONFIRMATION);
   const [dstResi, setDstResi] = useState('');
   const [dstNotes, setDstNotes] = useState('');
   const [pendingBackwardStatus, setPendingBackwardStatus] = useState<TrackingStatus | null>(null);
@@ -129,6 +129,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [isInIframe, setIsInIframe] = useState(false);
   const [copiedInvoice, setCopiedInvoice] = useState(false);
+  const [offerOrder, setOfferOrder] = useState<Order | null>(null);
+  const [offerUnitPrice, setOfferUnitPrice] = useState(0);
+  const [offerQuantity, setOfferQuantity] = useState(1);
+  const [offerJastipFee, setOfferJastipFee] = useState(0);
+  const [offerAdditionalFee, setOfferAdditionalFee] = useState(0);
+  const [offerNotes, setOfferNotes] = useState('');
+  const [orderHistory, setOrderHistory] = useState<{status: TrackingStatus; updated_at: string}[]>([]);
 
   useEffect(() => {
     try {
@@ -140,17 +147,16 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
 
   const handleCopyInvoiceTextAdmin = () => {
     if (!showInvoiceModalOrder) return;
-    const itemsText = `${showInvoiceModalOrder.product} (x${showInvoiceModalOrder.quantity}) - Rp ${showInvoiceModalOrder.total_price.toLocaleString('id-ID')}`;
-    const paymentStatusLabel = showInvoiceModalOrder.status === TrackingStatus.WAITING_FOR_PAYMENT
-      ? 'MENUNGGU PEMBAYARAN'
-      : 'LUNAS (Terverifikasi)';
+    const invoiceAmount = Number(showInvoiceModalOrder.final_total ?? showInvoiceModalOrder.estimated_total ?? showInvoiceModalOrder.total_price);
+    const itemsText = `${showInvoiceModalOrder.product} (x${showInvoiceModalOrder.current_offer?.quantity || showInvoiceModalOrder.quantity}) - Rp ${invoiceAmount.toLocaleString('id-ID')}`;
+    const paymentStatusLabel = showInvoiceModalOrder.payment_status === 'verified' ? 'LUNAS (Terverifikasi)' : showInvoiceModalOrder.status === TrackingStatus.PAYMENT_VERIFICATION ? 'MENUNGGU VERIFIKASI' : showInvoiceModalOrder.status === TrackingStatus.AWAITING_PAYMENT ? 'MENUNGGU PEMBAYARAN' : 'BELUM DITAGIHKAN';
     const txt = `📋 STRUK BELANJA JASTIP byDSI (ADMIN COPY)\n` +
                 `===============================\n` +
                 `Kode Pesanan: ${showInvoiceModalOrder.order_code}\n` +
                 `Klien: ${showInvoiceModalOrder.customer_name}\n` +
                 `Tanggal: ${new Date(showInvoiceModalOrder.created_at).toLocaleString('id-ID')}\n` +
                 `Produk: ${itemsText}\n` +
-                `Total Tagihan: Rp ${showInvoiceModalOrder.total_price.toLocaleString('id-ID')}\n` +
+                `Total: Rp ${invoiceAmount.toLocaleString('id-ID')}\n` +
                 `Status Pembayaran: ${paymentStatusLabel}\n` +
                 `===============================`;
     navigator.clipboard.writeText(txt);
@@ -244,6 +250,38 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     } catch (err: any) {
       setErrorMsg(err.message || 'Gagal membuka bukti pembayaran.');
     }
+  };
+
+  const handleCreateOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerOrder) return;
+    setActionLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/orders/${offerOrder.id}/offer`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ actual_unit_price: Number(offerUnitPrice), available_quantity: Number(offerQuantity), jastip_fee: Number(offerJastipFee), additional_fee: Number(offerAdditionalFee), notes: offerNotes }),
+        credentials: 'include'
+      });
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(data?.error || 'Gagal membuat penawaran.');
+      setOfferOrder(null);
+      await loadAllData(false);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Gagal membuat penawaran.');
+    } finally { setActionLoading(false); }
+  };
+
+  const handleVerifyPayment = async (order: Order, decision: 'approve' | 'reject') => {
+    const note = decision === 'reject' ? window.prompt('Alasan penolakan bukti pembayaran:')?.trim() : '';
+    if (decision === 'reject' && !note) return;
+    if (decision === 'approve' && !window.confirm(`Verifikasi pembayaran ${order.order_code} dan lanjutkan ke pemrosesan?`)) return;
+    try {
+      const res = await fetch(`/api/orders/${order.id}/payment-verification`, { method: 'POST', headers, body: JSON.stringify({ decision, note }), credentials: 'include' });
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(data?.error || 'Gagal memproses verifikasi pembayaran.');
+      await loadAllData(false);
+    } catch (err: any) { setErrorMsg(err.message || 'Gagal memproses verifikasi pembayaran.'); }
   };
 
   const loadAllData = async (isBackground = false) => {
@@ -515,11 +553,20 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
     }
   };
 
-  const openDetailedStatusModal = (ord: Order) => {
+  const openDetailedStatusModal = async (ord: Order) => {
     setDetailedStatusOrder(ord);
     setDstStatus(ord.status);
     setDstResi(ord.resi_number || '');
     setDstNotes(ord.admin_notes || '');
+    try {
+      const response = await fetch(`/api/orders/${ord.id}/history`, { credentials: 'include' });
+      const history = await readJsonSafe(response);
+      if (!response.ok) throw new Error(history?.error || 'Riwayat order gagal dimuat.');
+      setOrderHistory(Array.isArray(history) ? history : []);
+    } catch (err: any) {
+      setOrderHistory([]);
+      setErrorMsg(err.message || 'Riwayat order gagal dimuat.');
+    }
   };
 
   const exportOrdersToCSV = () => {
@@ -836,9 +883,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   {/* Menunggu Pembayaran */}
                   <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
                     <div className="space-y-1">
-                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-amber-600">Menunggu Pembayaran</p>
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-amber-600">Permintaan & Persetujuan</p>
                       <h5 className="text-xl font-extrabold text-slate-800">
-                        {stats.ordersByStatus['Waiting for Payment'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                        {(stats.ordersByStatus.pending_confirmation || 0) + (stats.ordersByStatus.awaiting_approval || 0) + (stats.ordersByStatus.awaiting_payment || 0)} <span className="text-xs font-medium text-slate-400">unit</span>
                       </h5>
                     </div>
                     <div className="p-2 bg-amber-50 text-amber-600 rounded-lg">
@@ -849,9 +896,9 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   {/* Diproses */}
                   <div className="bg-white border border-pink-50/70 rounded-xl p-4 shadow-2xs flex items-center justify-between hover:shadow-xs transition-all duration-200">
                     <div className="space-y-1">
-                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-indigo-600">Sedang Diproses</p>
+                      <p className="text-[9px] font-extrabold uppercase tracking-wider text-indigo-600">Verifikasi & Diproses</p>
                       <h5 className="text-xl font-extrabold text-slate-800">
-                        {((stats.ordersByStatus['Paid'] || 0) + (stats.ordersByStatus['Ordered'] || 0) + (stats.ordersByStatus['In Transit'] || 0) + (stats.ordersByStatus['Arrived in Indonesia'] || 0))} <span className="text-xs font-medium text-slate-400">unit</span>
+                        {((stats.ordersByStatus.payment_verification || 0) + (stats.ordersByStatus.processing || 0))} <span className="text-xs font-medium text-slate-400">unit</span>
                       </h5>
                     </div>
                     <div className="p-2 bg-indigo-50 text-indigo-500 rounded-lg">
@@ -864,7 +911,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <div className="space-y-1">
                       <p className="text-[9px] font-extrabold uppercase tracking-wider text-blue-600">Sedang Dikirim</p>
                       <h5 className="text-xl font-extrabold text-slate-800">
-                        {stats.ordersByStatus['Shipped'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                        {stats.ordersByStatus.shipped || 0} <span className="text-xs font-medium text-slate-400">unit</span>
                       </h5>
                     </div>
                     <div className="p-2 bg-blue-50 text-blue-500 rounded-lg">
@@ -877,7 +924,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                     <div className="space-y-1">
                       <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-600">Selesai / Diterima</p>
                       <h5 className="text-xl font-extrabold text-slate-800">
-                        {stats.ordersByStatus['Completed'] || 0} <span className="text-xs font-medium text-slate-400">unit</span>
+                        {stats.ordersByStatus.completed || 0} <span className="text-xs font-medium text-slate-400">unit</span>
                       </h5>
                     </div>
                     <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg">
@@ -1528,7 +1575,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                               year: 'numeric'
                             })}
                           </span>
-                          <span className={`text-[10px] uppercase font-bold tracking-widest border rounded-full px-2.5 py-0.5 ${o.status === TrackingStatus.COMPLETED ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : o.status === TrackingStatus.WAITING_FOR_PAYMENT ? 'bg-amber-50 text-amber-500 border-amber-100' : 'bg-pink-50 text-pink-500 border-pink-100'}`}>
+                          <span className={`text-[10px] uppercase font-bold tracking-widest border rounded-full px-2.5 py-0.5 ${o.status === TrackingStatus.COMPLETED ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : o.status === TrackingStatus.PAYMENT_VERIFICATION ? 'bg-amber-50 text-amber-500 border-amber-100' : 'bg-pink-50 text-pink-500 border-pink-100'}`}>
                             {statusLabels[o.status as TrackingStatus] || o.status}
                           </span>
 
@@ -1546,7 +1593,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                                 <Eye className="w-3 h-3" /> Bukti Bayar Terlampir 📎
                               </button>
 
-                              {o.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+                              {o.status === TrackingStatus.PAYMENT_VERIFICATION ? (
                                 <>
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-600 border border-amber-200 rounded-full font-bold text-[10px]">
                                     ⚠️ Bukti Belum Diverifikasi
@@ -1557,15 +1604,16 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                                     onClick={() => {
                                       requestConfirmation(
                                         'Verifikasi Pembayaran',
-                                        `Verifikasi pembayaran untuk pesanan ${o.order_code}? Status akan diubah menjadi 'Pembayaran Diterima' (Paid).`,
-                                        () => handleUpdateOrderStatus(o.id, TrackingStatus.PAID),
-                                        { confirmText: 'Ya, Verifikasi Paid', theme: 'emerald' }
+                                        `Setujui bukti pembayaran untuk pesanan ${o.order_code}? Pesanan akan masuk ke tahap pemrosesan.`,
+                                        () => handleVerifyPayment(o, 'approve'),
+                                        { confirmText: 'Verifikasi pembayaran', theme: 'emerald' }
                                       );
                                     }}
                                     className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full transition-all font-bold text-[10px] cursor-pointer shadow-2xs"
                                   >
                                     <Check className="w-3 h-3" /> Verifikasi Pembayaran
                                   </button>
+                                  <button type="button" onClick={() => void handleVerifyPayment(o, 'reject')} className="inline-flex items-center gap-1 px-2 py-0.5 bg-rose-50 text-rose-600 border border-rose-200 rounded-full font-bold text-[10px]">Tolak bukti</button>
                                 </>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-full font-bold text-[10px]">
@@ -1614,6 +1662,15 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                             <strong>Catatan Klien:</strong> "{o.notes}"
                           </div>
                         )}
+                        {o.legacy_status && <div className="bg-amber-50 border border-amber-100 p-2 rounded-lg text-[10px] text-amber-800">Status lama “{o.legacy_status}” disimpan untuk audit. Pesanan masuk antrean konfirmasi admin.</div>}
+                        {o.current_offer && (
+                          <div className="bg-indigo-50/60 border border-indigo-100 p-2.5 rounded-lg text-[11px] text-slate-600 space-y-1">
+                            <strong>Penawaran v{o.current_offer.version} · {o.current_offer.status === 'pending' ? 'menunggu jawaban customer' : o.current_offer.status === 'accepted' ? 'disetujui customer' : o.current_offer.status}</strong>
+                            <p>{o.current_offer.quantity} unit × Rp {o.current_offer.actual_unit_price.toLocaleString('id-ID')} + biaya jastip Rp {o.current_offer.jastip_fee.toLocaleString('id-ID')} + tambahan Rp {o.current_offer.additional_fee.toLocaleString('id-ID')}</p>
+                            <p className="font-bold">Final: Rp {o.current_offer.final_total.toLocaleString('id-ID')}</p>
+                            {o.current_offer.notes && <p>Catatan: {o.current_offer.notes}</p>}
+                          </div>
+                        )}
 
                         {/* Resi & Catatan Sourcing details */}
                         {(o.resi_number || o.admin_notes) && (
@@ -1658,6 +1715,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                           </>
                         ) : (
                           <>
+                            {(o.status === TrackingStatus.PENDING_CONFIRMATION || o.status === TrackingStatus.AWAITING_APPROVAL) && <button type="button" onClick={() => { setOfferOrder(o); setOfferUnitPrice(o.estimated_unit_price ?? (o.quantity ? Math.round(o.total_price / o.quantity) : 0)); setOfferQuantity(o.current_offer?.quantity ?? o.quantity); setOfferJastipFee(o.current_offer?.jastip_fee ?? 0); setOfferAdditionalFee(o.current_offer?.additional_fee ?? 0); setOfferNotes(o.current_offer?.notes ?? ''); }} className="w-full flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl py-2.5 text-[11px] font-bold uppercase tracking-wider"><Plus className="w-3.5 h-3.5" /> Buat / Perbarui Penawaran</button>}
                             <button
                               id={`update-detail-btn-${o.id}`}
                               type="button"
@@ -1809,18 +1867,18 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
               <p className="text-[11px] text-slate-500 font-light max-w-xs leading-relaxed">
                 Periksa kesesuaian nilai nominal transfer Bank sesuai tagihan pesanan sebelum memperbarui status ke "Pembayaran Berhasil / Diproses".
               </p>
-              {receiptLightboxOrder && receiptLightboxOrder.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+              {receiptLightboxOrder && receiptLightboxOrder.status === TrackingStatus.PAYMENT_VERIFICATION ? (
                 <button
                   id="lightbox-verify-btn"
                   type="button"
                   onClick={async () => {
-                    await handleUpdateOrderStatus(receiptLightboxOrder.id, TrackingStatus.PAID);
+                    await handleVerifyPayment(receiptLightboxOrder, 'approve');
                     setReceiptLightboxOrder(null);
                     setReceiptLightbox(null);
                   }}
                   className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-sm active:scale-95 shrink-0"
                 >
-                  <Check className="w-4 h-4 stroke-[3]" /> Verifikasi & Tandai Paid
+                  <Check className="w-4 h-4 stroke-[3]" /> Verifikasi & Proses Pesanan
                 </button>
               ) : (
                 <span className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-bold text-xs shrink-0">
@@ -1829,6 +1887,22 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {offerOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateOffer} className="bg-white rounded-2xl p-6 w-full max-w-lg space-y-4">
+            <h3 className="font-bold text-slate-800">Penawaran untuk {offerOrder.order_code}</h3>
+            <p className="text-sm text-slate-500">{offerOrder.product} · diminta {offerOrder.quantity} unit. Stok katalog tidak diubah.</p>
+            <label className="block text-xs">Harga aktual per unit<input required min="0" step="1" type="number" value={offerUnitPrice} onChange={e => setOfferUnitPrice(Number(e.target.value))} className="mt-1 w-full border rounded-lg p-2" /></label>
+            <label className="block text-xs">Jumlah tersedia<input required min="1" max={offerOrder.quantity} step="1" type="number" value={offerQuantity} onChange={e => setOfferQuantity(Number(e.target.value))} className="mt-1 w-full border rounded-lg p-2" /></label>
+            <label className="block text-xs">Biaya jastip<input required min="0" step="1" type="number" value={offerJastipFee} onChange={e => setOfferJastipFee(Number(e.target.value))} className="mt-1 w-full border rounded-lg p-2" /></label>
+            <label className="block text-xs">Biaya tambahan<input required min="0" step="1" type="number" value={offerAdditionalFee} onChange={e => setOfferAdditionalFee(Number(e.target.value))} className="mt-1 w-full border rounded-lg p-2" /></label>
+            <label className="block text-xs">Catatan penawaran<textarea value={offerNotes} onChange={e => setOfferNotes(e.target.value)} className="mt-1 w-full border rounded-lg p-2" maxLength={1000} /></label>
+            <p className="font-bold text-rose-600">Total final: Rp {(offerUnitPrice * offerQuantity + offerJastipFee + offerAdditionalFee).toLocaleString('id-ID')}</p>
+            <div className="flex gap-3"><button type="button" onClick={() => setOfferOrder(null)} className="flex-1 border rounded-lg p-2">Batal</button><button disabled={actionLoading} className="flex-1 bg-indigo-600 text-white rounded-lg p-2">{actionLoading ? 'Menyimpan…' : 'Kirim penawaran'}</button></div>
+          </form>
         </div>
       )}
 
@@ -1867,19 +1941,11 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   value={dstStatus}
                   onChange={(e) => {
                     const newStatus = e.target.value as TrackingStatus;
-                    const originalIdx = STATUS_ORDER.indexOf(detailedStatusOrder.status as TrackingStatus);
-                    const newIdx = STATUS_ORDER.indexOf(newStatus);
-                    if (newIdx < originalIdx) {
-                      setPendingBackwardStatus(newStatus);
-                    } else {
-                      setDstStatus(newStatus);
-                    }
+                    setDstStatus(newStatus);
                   }}
                 >
-                  {Object.values(TrackingStatus).map((st) => (
-                    <option key={st} value={st}>
-                      {statusLabels[st] || st}
-                    </option>
+                  {[detailedStatusOrder.status, ...(detailedStatusOrder.status === TrackingStatus.PROCESSING ? [TrackingStatus.SHIPPED] : detailedStatusOrder.status === TrackingStatus.SHIPPED ? [TrackingStatus.COMPLETED] : [])].map((st) => (
+                    <option key={st} value={st}>{statusLabels[st] || st}</option>
                   ))}
                 </select>
               </div>
@@ -1908,6 +1974,13 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   onChange={(e) => setDstNotes(e.target.value)}
                 />
                 <p className="text-[9px] text-slate-400 mt-1">Catatan ini akan tersaji langsung dalam timeline halaman pelacakan klien secara real-time.</p>
+              </div>
+
+              <div className="border-t border-slate-100 pt-4 mt-2">
+                <label className="text-[10px] uppercase font-bold tracking-widest text-slate-400 block mb-2">Riwayat Perubahan Status</label>
+                <div className="bg-slate-50 border border-slate-100 text-[10px] p-3 rounded-xl max-h-32 overflow-y-auto space-y-1">
+                  {orderHistory.length ? orderHistory.map((entry, idx) => <div key={`${entry.updated_at}-${idx}`} className="flex justify-between gap-3"><span>{statusLabels[entry.status] || entry.status}</span><time>{new Date(entry.updated_at).toLocaleString('id-ID')}</time></div>) : <p className="text-slate-400">Belum ada riwayat perubahan status.</p>}
+                </div>
               </div>
 
               <div className="border-t border-slate-100 pt-4 mt-2">
@@ -2023,15 +2096,15 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                   id="wa-tpl-1"
                   type="button"
                   onClick={() => {
-                    let text = `Halo Kak ${waModalOrder.customer_name}! Terima kasih telah melakukan Pre-Order di Jastip byDSI Sourcing Hub 💖. Pesanan Tumbler "${waModalOrder.product}" (Jumlah: ${waModalOrder.quantity} pcs) dengan rincian total Rp ${waModalOrder.total_price.toLocaleString('id-ID')} saat ini berstatus: MENUNGGU PEMBAYARAN.\n\nSilakan transfer ke ${PAYMENT_DETAILS.bankName}, rekening ${PAYMENT_DETAILS.accountNumber} a/n ${PAYMENT_DETAILS.accountName}. Setelah transfer, unggah bukti untuk verifikasi.\nKode Referensi: ${waModalOrder.order_code}`;
+                    let text = `Halo Kak ${waModalOrder.customer_name}! Permintaan jastip ${waModalOrder.order_code} sudah kami terima. Admin sedang memeriksa ketersediaan ${waModalOrder.product} sebanyak ${waModalOrder.quantity} unit dan akan mengirim penawaran harga final. Harga katalog masih estimasi; pembayaran belum perlu dilakukan.`;
                     window.open(`https://api.whatsapp.com/send?phone=${waModalOrder.whatsapp.replace(/\D/g, '')}&text=${encodeURIComponent(text)}`, '_blank');
                   }}
                   className="w-full border border-slate-100 bg-slate-50/50 hover:border-emerald-200 hover:bg-emerald-50/20 p-4 rounded-2xl transition-all cursor-pointer text-left space-y-1 block hover:-translate-y-0.5 duration-200"
                 >
                   <p className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
-                    <CheckSquare className="w-3.5 h-3.5" /> 1. Pemberitahuan Tagihan Pembayaran
+                    <CheckSquare className="w-3.5 h-3.5" /> 1. Permintaan Diterima
                   </p>
-                  <p className="text-[10px] text-slate-400 font-mono">Skenario: Klien baru melakukan reservasi pre-order tapi belum transfer / kirim bukti bayar.</p>
+                  <p className="text-[10px] text-slate-400 font-mono">Skenario: Konfirmasi penerimaan permintaan sebelum admin mengirim penawaran.</p>
                 </button>
 
                 {/* Template 2 CARD */}
@@ -2215,7 +2288,7 @@ export default function AdminPanel({ token, onLogout }: AdminPanelProps) {
                 {/* PAYMENT STATUS MARK */}
                 <div className="text-center py-2 border border-slate-300/50 rounded-xl bg-white/60 space-y-1">
                   <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400 leading-none">STATUS TRANSAKSI</p>
-                  {showInvoiceModalOrder.status === TrackingStatus.WAITING_FOR_PAYMENT ? (
+                  {showInvoiceModalOrder.payment_status !== 'verified' ? (
                     <span className="text-xs font-extrabold text-amber-500 uppercase font-mono tracking-widest animate-pulse">
                       ● MENUNGGU TRANSFER
                     </span>

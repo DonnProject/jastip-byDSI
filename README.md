@@ -8,6 +8,7 @@ Jastip by DSI merupakan aplikasi web yang dirancang untuk membantu admin mengelo
 
 Sistem ini menggunakan mekanisme konfirmasi pesanan oleh admin sebelum pelanggan melakukan pembayaran. Dengan demikian, pelanggan tidak langsung membayar berdasarkan informasi katalog yang belum tentu mencerminkan ketersediaan barang terkini.
 
+**Prerequisites:** Node.js 22 or newer (declared in `package.json` for deployment platforms).
 ## Fitur Utama
 
 ### Pelanggan
@@ -29,6 +30,11 @@ Sistem ini menggunakan mekanisme konfirmasi pesanan oleh admin sebelum pelanggan
 - Memperbarui status pesanan.
 - Mengelola informasi pengiriman.
 
+1. Install dependencies:
+   `npm install`
+2. Set `GEMINI_API_KEY`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in [.env.local](.env.local). Supabase is the only runtime database; keep the service-role key server-only and never prefix it with `VITE_`. If Supabase is missing or unavailable, database-backed routes fail closed with HTTP 503.
+3. Run the app:
+   `npm run dev`
 ## Alur Pemesanan
 
 1. Pelanggan melihat katalog produk.
@@ -44,6 +50,17 @@ Sistem ini menggunakan mekanisme konfirmasi pesanan oleh admin sebelum pelanggan
 
 ### Informasi Ketersediaan Produk
 
+1. Take and verify a database backup and a Storage export. Do not remove the legacy `payment_receipt` column or its values during this migration.
+2. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server/Vercel environment. The service-role key bypasses RLS; keep it server-only and never prefix it with `VITE_`. Rotate any previously exposed/default admin passwords. Legacy admin rows using the deprecated static SHA-256 password must be rehashed by an operator before deployment; run `npm run admin:password -- <username>` locally to set a new password through a hidden terminal prompt. The account rows are retained.
+3. Run `supabase_schema.sql` in the Supabase SQL Editor during a maintenance window. It enables RLS without public table policies, makes `payment-receipts` private, removes policies targeting that bucket, adds a restrictive policy that denies client access to that bucket even if a generic storage policy exists, maps existing public Storage URLs to private object paths, and creates the atomic shared rate-limit functions/table. The order-code sequence is initialized from existing data; pause order creation while applying the script.
+4. Apply `supabase/migrations/20261208000000_jastip_order_workflow.sql` after the schema script. It is additive: it snapshots existing order items/statuses, adds offer and payment history, and replaces order creation/status RPCs with the request → offer → payment workflow. Review the backfill against a verified backup first. This repository does not apply this migration to production automatically.
+5. With the same server-only credentials available locally, run `npm run migrate:receipts`. This pages in stable, ascending order-ID batches and copies legacy image data URLs into the private bucket. Unsupported values are reported and left untouched. Original `payment_receipt` values remain in the database; existing URL-based receipts remain in Storage and the SQL migration records their object paths. The script rechecks ambiguous updates before removing an uploaded object and reports cleanup failures.
+6. In Supabase, verify the bucket is private, public/anonymous reads fail, and authenticated admin endpoints return only short-lived signed URLs. Purge any CDN/cache copies of previously public receipt URLs. Keep the backup and old database values until the migrated receipts have been reviewed.
+6. Existing order codes are no longer credentials. An admin must issue a new tracking token for each existing order and deliver its tracking link privately to that customer. Do not send tokens through public channels.
+
+Supabase is the sole runtime database. Existing data from any retired database must be migrated into Supabase before deployment; the application does not read or synchronize legacy databases. The retained receipt migration script is a one-time Supabase Storage migration tool and is not imported by the production runtime.
+
+Tracking, receipt-upload, and admin-login limits use atomic shared counters in Supabase, keyed by a SHA-256 digest of the limiter key. No separate paid rate-limit service is required. If Supabase is unavailable, the protected routes fail closed with HTTP 503. Expired counter records are reset when next used, but old unused keys are not automatically purged; arrange periodic cleanup of expired rate-limit rows for long-lived deployments.
 | Status | Keterangan |
 |---|---|
 | Tersedia di Store | Produk tercatat tersedia di toko |

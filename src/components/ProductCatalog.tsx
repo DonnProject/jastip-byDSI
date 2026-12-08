@@ -497,9 +497,9 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
                   </span>
                   
                   {/* Stock Availability Badge */}
-                  {p.stock === 0 ? (
-                    <span className="text-[9px] uppercase font-bold tracking-widest bg-red-500 text-white px-2.5 py-1 rounded-full shadow-sm">
-                      Habis Terjual
+                    {p.stock === 0 ? (
+                    <span className="text-[9px] uppercase font-bold tracking-widest bg-slate-500 text-white px-2.5 py-1 rounded-full shadow-sm">
+                      Perlu Konfirmasi Admin
                     </span>
                   ) : p.stock <= 3 ? (
                     <span className="text-[9px] uppercase font-bold tracking-widest bg-amber-500 text-white px-2.5 py-1 rounded-full shadow-sm animate-pulse">
@@ -524,7 +524,7 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
 
                 <div>
                   <div className="flex items-baseline justify-between border-t border-slate-50 pt-4 mt-2">
-                    <span className="text-xs font-light text-slate-400">Harga Jastip</span>
+                    <span className="text-xs font-light text-slate-400">Estimasi harga</span>
                     <span className="text-lg font-bold text-slate-800 tracking-wide">
                       Rp {p.price.toLocaleString('id-ID')}
                     </span>
@@ -532,12 +532,11 @@ export default function ProductCatalog({ onSelectItem }: ProductCatalogProps) {
 
                   <button
                     id={`order-btn-${p.id}`}
-                    disabled={p.stock === 0}
                     onClick={() => onSelectItem(p)}
-                    className={`w-full mt-4 flex items-center justify-center gap-2 py-3 rounded-xl text-xs uppercase font-semibold tracking-wider transition-all duration-300 cursor-pointer ${p.stock === 0 ? 'bg-slate-100 text-slate-400 border border-slate-100 cursor-not-allowed' : 'bg-pink-100/10 text-pink-600 border border-pink-200/50 hover:bg-gradient-to-r hover:from-pink-400 hover:to-pink-500 hover:text-white hover:border-transparent hover:shadow-xs'}`}
+                    className="w-full mt-4 flex items-center justify-center gap-2 py-3 rounded-xl text-xs uppercase font-semibold tracking-wider transition-all duration-300 cursor-pointer bg-pink-100/10 text-pink-600 border border-pink-200/50 hover:bg-gradient-to-r hover:from-pink-400 hover:to-pink-500 hover:text-white hover:border-transparent hover:shadow-xs"
                   >
                     <ShoppingBag className="w-3.5 h-3.5" />
-                    {p.stock === 0 ? 'Fully Reserved' : 'Secure Pre-Order'}
+                    Ajukan Permintaan Jastip
                     <ChevronRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
                   </button>
                 </div>
