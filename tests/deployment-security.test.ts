@@ -11,36 +11,49 @@ import {
   parseHttpsOrigins
 } from '../server-lib/security-policy.js';
 
-test('Firestore rules deny all direct client access', async () => {
-  const rules = await readFile(new URL('../firestore.rules', import.meta.url), 'utf8');
-  const schema = await readFile(new URL('../supabase_schema.sql', import.meta.url), 'utf8');
-  const database = await readFile(new URL('../server-lib/db.ts', import.meta.url), 'utf8');
-  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+test('Supabase is the sole runtime database', async () => {
+  const [schema, database, server, app, adminPanel, readme, packageJson, packageLock] = await Promise.all([
+    readFile(new URL('../supabase_schema.sql', import.meta.url), 'utf8'),
+    readFile(new URL('../server-lib/db.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../server.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/AdminPanel.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../README.md', import.meta.url), 'utf8'),
+    readFile(new URL('../package.json', import.meta.url), 'utf8').then(JSON.parse),
+    readFile(new URL('../package-lock.json', import.meta.url), 'utf8'),
+  ]);
 
-  assert.match(rules, /allow\s+read,\s*write:\s*if\s+false\s*;/);
-  assert.doesNotMatch(rules, /allow\s+read,\s*write:\s*if\s+true\s*;/);
   assert.match(schema, /CREATE POLICY "Deny client access to payment receipts"[\s\S]*?AS RESTRICTIVE[\s\S]*?bucket_id <> 'payment-receipts'/);
-  assert.match(database, /firebase-admin\/app/);
-  assert.match(database, /FIREBASE_SERVICE_ACCOUNT/);
-  assert.match(database, /does not match the Firebase service-account project_id/);
-  assert.match(database, /if \(!db\) \{\s*throw new Error\('No persistent database is configured/);
-  assert.doesNotMatch(database, /from ['"]firebase\/firestore['"]/);
-  assert.match(readme, /Firebase Console/);
+  for (const runtimeSource of [database, server, app, adminPanel]) {
+    assert.doesNotMatch(runtimeSource, /firebase|firestore/i);
+  }
+  assert.equal(packageJson.dependencies['firebase-admin'], undefined);
+  assert.doesNotMatch(packageLock, /"node_modules\/firebase-admin"/);
+  assert.match(readme, /Supabase is the sole runtime database/);
+  await assert.rejects(readFile(new URL('../firebase-applet-config.json', import.meta.url)));
+  await assert.rejects(readFile(new URL('../firebase-blueprint.json', import.meta.url)));
+  await assert.rejects(readFile(new URL('../firestore.rules', import.meta.url)));
 });
 
 test('production CSP avoids wildcard sources and only opts into AI Studio framing', () => {
   const productionPolicy = createContentSecurityPolicyDirectives(false);
   const previewPolicy = createContentSecurityPolicyDirectives(true, ['https://cdn.example.test']);
+  const developmentPolicy = createContentSecurityPolicyDirectives(false, [], true);
 
   for (const sources of Object.values(productionPolicy)) {
     assert.equal(sources.includes('*'), false);
   }
   assert.deepEqual(productionPolicy.scriptSrc, ["'self'", 'https://cdn.tailwindcss.com']);
+  assert.equal(productionPolicy.connectSrc.includes('wss://*.app.github.dev:*'), false);
+  assert.equal(productionPolicy.scriptSrc.includes("'unsafe-inline'"), false);
   assert.ok(productionPolicy.styleSrc.includes("'unsafe-inline'"));
   assert.deepEqual(productionPolicy.styleSrcAttr, ["'unsafe-inline'"]);
   assert.deepEqual(productionPolicy.frameAncestors, ["'self'"]);
   assert.deepEqual(previewPolicy.frameAncestors, ["'self'", 'https://aistudio.google.com']);
   assert.ok(previewPolicy.imgSrc.includes('https://cdn.example.test'));
+  assert.ok(developmentPolicy.scriptSrc.includes("'unsafe-inline'"));
+  assert.ok(developmentPolicy.connectSrc.includes('wss://*.app.github.dev:*'));
+  assert.ok(developmentPolicy.connectSrc.includes('ws://localhost:*'));
   assert.throws(() => parseHttpsOrigins('http://insecure.example.test'), /HTTPS origins only/);
 });
 
@@ -152,10 +165,12 @@ test('Vercel app initializes without JWT or valid database configuration and fai
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       const products = await fetch('http://127.0.0.1:' + address.port + '/api/products');
+      const databaseStatus = await fetch('http://127.0.0.1:' + address.port + '/api/db-status');
       const admin = await fetch('http://127.0.0.1:' + address.port + '/api/admin/me');
       console.log(JSON.stringify({
         productsStatus: products.status,
         products: await products.json(),
+        databaseStatus: await databaseStatus.json(),
         adminStatus: admin.status,
         admin: await admin.json()
       }));
@@ -173,9 +188,10 @@ test('Vercel app initializes without JWT or valid database configuration and fai
       SUPABASE_URL: 'not-a-valid-url',
       SUPABASE_SERVICE_ROLE_KEY: '',
       SUPABASE_SERVICE_KEY: '',
-      FIREBASE_PROJECT_ID: 'placeholder',
-      FIREBASE_SERVICE_ACCOUNT: '',
-      FIREBASE_CONFIG: ''
+      FIREBASE_PROJECT_ID: 'legacy-project',
+      FIREBASE_SERVICE_ACCOUNT: '{"project_id":"legacy-project"}',
+      FIREBASE_CONFIG: '{"projectId":"legacy-project"}',
+      VITE_FIREBASE_PROJECT_ID: 'legacy-project'
     }
   });
 
@@ -184,6 +200,7 @@ test('Vercel app initializes without JWT or valid database configuration and fai
   assert.deepEqual(JSON.parse(response), {
     productsStatus: 503,
     products: { error: 'Katalog sementara tidak tersedia. Periksa konfigurasi dan koneksi database.' },
+    databaseStatus: { isSupabaseEnabled: false },
     adminStatus: 503,
     admin: { error: 'Autentikasi admin belum dikonfigurasi pada server.' }
   });

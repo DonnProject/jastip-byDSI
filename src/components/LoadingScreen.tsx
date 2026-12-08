@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, Trophy, ShoppingBag, ShieldCheck, Gift } from 'lucide-react';
 
@@ -16,33 +16,30 @@ const STEPS = [
 export default function LoadingScreen({ onComplete }: LoadingScreenProps) {
   const [progress, setProgress] = useState(0);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
+  const onCompleteRef = useRef(onComplete);
 
   useEffect(() => {
-    // Elegant incremental progress loading
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
+
+  useEffect(() => {
+    let nextProgress = 0;
     const interval = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setTimeout(() => {
-            onComplete();
-          }, 400); // Small premium fade-out delay
-          return 100;
-        }
-        
-        // Calculate the step based on progress
-        const nextProgress = prev + 1;
-        const stepIndex = Math.min(
-          Math.floor((nextProgress / 100) * STEPS.length),
-          STEPS.length - 1
-        );
-        setCurrentStepIndex(stepIndex);
-        
-        return nextProgress;
-      });
+      nextProgress = Math.min(nextProgress + 1, 100);
+      setProgress(nextProgress);
+      setCurrentStepIndex(Math.min(
+        Math.floor((nextProgress / 100) * STEPS.length),
+        STEPS.length - 1
+      ));
+      if (nextProgress === 100) clearInterval(interval);
     }, 22); // ~2.2 seconds total loading experience
 
-    return () => clearInterval(interval);
-  }, [onComplete]);
+    const completionTimeout = setTimeout(() => onCompleteRef.current(), 2600);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(completionTimeout);
+    };
+  }, []);
 
   const CurrentIcon = STEPS[currentStepIndex].icon;
 

@@ -15,6 +15,9 @@ export default defineConfig(() => {
       chunkSizeWarningLimit: 1600,
     },
     server: {
+      host: '0.0.0.0',
+      // Trust only Codespaces' forwarding domain, not arbitrary hosts.
+      allowedHosts: process.env.CODESPACES === 'true' ? ['.app.github.dev'] : [],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

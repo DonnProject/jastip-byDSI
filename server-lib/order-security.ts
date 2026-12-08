@@ -156,15 +156,51 @@ export function verifyTrackingToken(token: string, expectedHash: string): boolea
 }
 
 export function toPublicOrder(order: Record<string, any>) {
+  const requestedQuantity = Number(order.quantity) || 0;
+  const estimatedUnitPrice = Number(order.estimated_unit_price) || 0;
   return {
     id: order.id,
     order_code: order.order_code,
     product: order.product,
-    quantity: order.quantity,
+    quantity: requestedQuantity,
+    estimated_unit_price: estimatedUnitPrice,
+    estimated_total: estimatedUnitPrice * requestedQuantity,
     total_price: order.total_price,
+    final_total: order.final_total ?? null,
     status: order.status,
     created_at: order.created_at,
     resi_number: order.resi_number || '',
+    cancel_reason: order.cancel_reason || '',
+    current_offer: order.current_offer ? {
+      id: order.current_offer.id,
+      version: order.current_offer.version,
+      quantity: order.current_offer.quantity,
+      actual_unit_price: order.current_offer.actual_unit_price,
+      jastip_fee: order.current_offer.jastip_fee,
+      additional_fee: order.current_offer.additional_fee,
+      final_total: order.current_offer.final_total,
+      notes: order.current_offer.notes,
+      status: order.current_offer.status,
+      created_at: order.current_offer.created_at,
+      responded_at: order.current_offer.responded_at
+    } : null,
+    order_items: (order.order_items || []).map((item: Record<string, any>) => ({
+      product_name_snapshot: item.product_name_snapshot,
+      product_category_snapshot: item.product_category_snapshot,
+      product_image_snapshot: item.product_image_snapshot,
+      estimated_unit_price: item.estimated_unit_price,
+      requested_quantity: item.requested_quantity
+    })),
+    payment_status: order.payment_status || 'not_submitted',
+    payment_rejection_reason: order.payment_rejection_reason || null,
+    payment_records: (order.payment_records || []).map((payment: Record<string, any>) => ({
+      id: payment.id,
+      amount: payment.amount,
+      status: payment.status,
+      rejection_reason: payment.rejection_reason,
+      created_at: payment.created_at,
+      verified_at: payment.verified_at
+    })),
     has_payment_receipt: Boolean(order.payment_receipt_path || order.payment_receipt),
   };
 }

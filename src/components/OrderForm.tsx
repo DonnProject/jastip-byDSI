@@ -4,9 +4,8 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, ChevronLeft, CreditCard, Send, CheckCircle, ArrowRight, MessageSquare, Copy } from 'lucide-react';
+import { ShoppingBag, ChevronLeft, Send, CheckCircle, ArrowRight, MessageSquare, Copy } from 'lucide-react';
 import { Product, categoryLabels, statusLabels } from '../types';
-import { PAYMENT_DETAILS } from '../../shared/payment';
 
 interface OrderFormProps {
   selectedProduct: Product | null;
@@ -32,7 +31,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
   const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
-    // If no product is passed, load all available products as a dropdown selector
+    // Catalog stock is indicative; the admin confirms availability per request.
     if (!selectedProduct) {
       fetch('/api/products')
         .then(async (r) => {
@@ -42,13 +41,13 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
         .then((data) => {
           const list = Array.isArray(data) ? data : [];
           setProductsList(list);
-          const active = list.find((p: Product) => p.stock > 0);
+          const active = list[0];
           if (active) {
             setChosenProduct(active);
             setQuantity(1);
           } else {
             setChosenProduct(null);
-            setError('Maaf, seluruh kuota produk Pre-Order saat ini sedang penuh/habis.');
+            setError('Katalog produk sedang kosong. Silakan coba kembali nanti.');
           }
         })
         .catch((err) => {
@@ -115,9 +114,9 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
 
   // If order is successfully made, display beautiful confirmation page
   if (createdOrder) {
-    const formattedPrice = createdOrder.total_price.toLocaleString('id-ID');
+    const formattedPrice = Number(createdOrder.estimated_total || createdOrder.total_price || 0).toLocaleString('id-ID');
     const waText = encodeURIComponent(
-      `Halo Admin Jastip byDSI! 🌸\n\nBerikut adalah data konfirmasi pesanan Pre-Order saya:\n\n📋 *DETAIL PESANAN PREMIUM*\n──────────────────────\n• *Kode Pesanan :* ${createdOrder.order_code}\n• *Nama Lengkap :* ${createdOrder.customer_name}\n• *No. WhatsApp :* ${createdOrder.whatsapp}\n• *Produk        :* ${createdOrder.product}\n• *Jumlah        :* ${createdOrder.quantity} pcs\n• *Total Tagihan :* Rp ${formattedPrice}\n──────────────────────\n\n✨ *Catatan Khusus:* \n${createdOrder.notes ? createdOrder.notes : '- Tidak ada.'}\n\nSaya akan segera melampirkan screenshot bukti transfer transaksi ini ke ${PAYMENT_DETAILS.bankName} atas nama ${PAYMENT_DETAILS.accountName}. Mohon bantuan Kakak untuk melakukan verifikasi. Terima kasih banyak! 💕`
+      `Halo Admin Jastip byDSI! 🌸\n\nSaya sudah mengirim permintaan jastip. Mohon konfirmasi ketersediaan produk dan kirim penawaran harga final sebelum saya melakukan pembayaran.\n\n📋 *DETAIL PERMINTAAN*\n──────────────────────\n• *Kode Pesanan :* ${createdOrder.order_code}\n• *Nama Lengkap :* ${createdOrder.customer_name}\n• *No. WhatsApp :* ${createdOrder.whatsapp}\n• *Produk        :* ${createdOrder.product}\n• *Jumlah        :* ${createdOrder.quantity} pcs\n• *Estimasi awal :* Rp ${formattedPrice}\n──────────────────────\n\n✨ *Catatan Khusus:* \n${createdOrder.notes ? createdOrder.notes : '- Tidak ada.'}\n\nSaya akan menunggu penawaran final melalui halaman tracking. Terima kasih! 💕`
     );
     const whatsappLink = `https://wa.me/6285649059650?text=${waText}`;
 
@@ -130,10 +129,10 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
             <CheckCircle className="w-8 h-8 text-pink-500 animate-pulse" />
           </div>
 
-          <span className="text-[10px] tracking-[0.2em] uppercase font-bold text-pink-400">Reservasi Terkonfirmasi</span>
+          <span className="text-[10px] tracking-[0.2em] uppercase font-bold text-pink-400">Permintaan Jastip Terkirim</span>
           <h2 className="text-2xl font-light text-slate-800 tracking-wider mt-1 mb-2">Terima kasih, {createdOrder.customer_name}!</h2>
           <p className="text-xs font-light text-slate-400 max-w-md mx-auto mb-8">
-            Pre-order premium Anda berhasil terdaftar. Kami telah mengamankan slot produk Anda dari kuota eksklusif kami.
+            Permintaan Anda sudah tercatat. Admin akan memeriksa ketersediaan dan mengirim harga final. Produk belum dipesan dan pembayaran belum perlu dilakukan.
           </p>
 
           <div className="bg-slate-50/50 border border-slate-100 rounded-2xl p-6 max-w-md mx-auto mb-8 text-left space-y-4">
@@ -164,7 +163,7 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                 <span className="font-mono font-semibold text-slate-700">{createdOrder.order_code}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400 font-light">Jumlah Slot:</span>
+                <span className="text-slate-400 font-light">Jumlah yang diminta:</span>
                 <span className="font-semibold text-slate-700">{createdOrder.quantity} buah</span>
               </div>
               <div className="flex justify-between">
@@ -174,28 +173,10 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                 </span>
               </div>
               <div className="flex justify-between border-t border-slate-100 pt-3 mt-1 text-sm">
-                <span className="text-slate-800 font-semibold">Total Pembayaran:</span>
+                <span className="text-slate-800 font-semibold">Estimasi awal (bukan tagihan):</span>
                 <span className="font-bold text-rose-500 text-base">Rp {formattedPrice}</span>
               </div>
             </div>
-          </div>
-
-          {/* Payment Instructions Header */}
-          <div className="max-w-md mx-auto text-left mb-8 border border-pink-50 p-6 rounded-2xl bg-gradient-to-r from-pink-50/20 to-transparent">
-            <h4 className="text-xs uppercase font-extrabold tracking-widest text-slate-800 mb-3 flex items-center gap-2">
-              <CreditCard className="w-3.5 h-3.5 text-pink-400" /> Informasi Rekening Bank
-            </h4>
-            <p className="text-xs font-light text-slate-500 leading-relaxed mb-4">
-              Silakan transfer jumlah tagihan yang tepat untuk mengonfirmasi pesanan pre-order butik Anda:
-            </p>
-            <div className="font-mono text-xs bg-white border border-slate-100 rounded-xl p-4 text-slate-600 space-y-1.5 mb-4 shadow-sm">
-              <p><strong>Nama Bank:</strong> {PAYMENT_DETAILS.bankName}</p>
-              <p><strong>Nomor Rekening:</strong> <span className="font-bold text-slate-700">{PAYMENT_DETAILS.accountNumber}</span></p>
-              <p><strong>Atas Nama:</strong> {PAYMENT_DETAILS.accountName}</p>
-            </div>
-            <p className="text-[11px] font-light text-slate-400 leading-normal">
-              Setelah Anda selesai melakukan transfer bank, ambil tangkapan layar (screenshot) bukti transfer Anda lalu klik tombol di bawah ini untuk mengirimkan konfirmasi langsung melalui WhatsApp kami.
-            </p>
           </div>
 
           {/* Call to Actions */}
@@ -265,14 +246,14 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
 
               <div className="text-xs font-light text-slate-400 space-y-1 bg-slate-50 p-3 rounded-lg border border-slate-100">
                 <p><strong>Kategori:</strong> {categoryLabels[chosenProduct.category] || chosenProduct.category}</p>
-                <p><strong>Estimasi Pengiriman:</strong> Grup Aktif (Tiba dalam 2-3 minggu)</p>
-                <p><strong>Sisa Slot Tersedia:</strong> {chosenProduct.stock} buah tersisa</p>
+                <p><strong>Harga dan ketersediaan final</strong> dikonfirmasi admin setelah permintaan dikirim.</p>
+                <p><strong>Stok katalog:</strong> {chosenProduct.stock} (belum dipesan)</p>
               </div>
             </div>
 
             <div className="border-t border-slate-50 pt-4 mt-6">
               <div className="flex justify-between items-baseline mb-1">
-                <span className="text-xs font-semibold text-slate-700">Harga Per Unit:</span>
+                <span className="text-xs font-semibold text-slate-700">Estimasi harga per unit:</span>
                 <span className="text-lg font-bold text-slate-800">
                   Rp {chosenProduct.price.toLocaleString('id-ID')}
                 </span>
@@ -312,12 +293,12 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                     const match = productsList.find((p) => p.id === e.target.value);
                     if (match) {
                       setChosenProduct(match);
-                      setQuantity((prev) => Math.min(prev, Math.max(match.stock, 1)));
+                      setQuantity((prev) => Math.min(prev, 50));
                     }
                   }}
                   value={chosenProduct?.id || ''}
                 >
-                  {productsList.filter(p => p.stock > 0).map((p) => (
+                  {productsList.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} - Rp {p.price.toLocaleString('id-ID')}
                     </option>
@@ -363,13 +344,13 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
                 </label>
                 <select
                   id="checkout-quantity-dropdown"
-                  disabled={!chosenProduct || chosenProduct.stock <= 0}
+                  disabled={!chosenProduct}
                   className="w-full bg-slate-50 border border-slate-100 font-medium text-xs focus:outline-none focus:border-pink-300 focus:bg-white rounded-xl p-3 text-slate-700 text-center disabled:opacity-50"
-                  value={chosenProduct && chosenProduct.stock > 0 ? quantity : 0}
+                  value={quantity}
                   onChange={(e) => setQuantity(Number(e.target.value))}
                 >
-                  {chosenProduct && chosenProduct.stock > 0 ? (
-                    [...Array(Math.min(chosenProduct.stock, 5))].map((_, i) => (
+                  {chosenProduct ? (
+                    [...Array(50)].map((_, i) => (
                       <option key={i + 1} value={i + 1}>
                         {i + 1}
                       </option>
@@ -412,10 +393,10 @@ export default function OrderForm({ selectedProduct, onBackToCatalog, onSetTrack
             <button
               id="submit-order-form-btn"
               type="submit"
-              disabled={loading || !chosenProduct || chosenProduct.stock <= 0}
+                  disabled={loading || !chosenProduct}
               className="w-full py-4 bg-gradient-to-r from-pink-400 to-pink-500 hover:from-pink-500 hover:to-pink-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-semibold tracking-wider text-xs uppercase cursor-pointer transition-all gap-1.5 flex items-center justify-center shadow mt-2"
             >
-              {loading ? 'Mengamankan slot pesanan...' : <><Send className="w-3.5 h-3.5" /> Kirim Formulir Pemesanan Pre-Order</>}
+              {loading ? 'Mengirim permintaan jastip...' : <><Send className="w-3.5 h-3.5" /> Kirim Permintaan Jastip</>}
             </button>
           </form>
 

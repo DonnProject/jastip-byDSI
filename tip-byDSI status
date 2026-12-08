@@ -1,0 +1,13 @@
+ .env.example                      |   16 [31m-[m
+ README.md                         |   21 [32m+[m[31m-[m
+ firebase-applet-config.json       |   10 [31m-[m
+ firebase-blueprint.json           |  101 [31m--[m
+ firestore.rules                   |    8 [31m-[m
+ package-lock.json                 | 1570 [32m+[m[31m---------------------[m
+ package.json                      |    3 [31m-[m
+ server-lib/db.ts                  |  856 [32m+[m[31m-----------[m
+ server.ts                         |    8 [32m+[m[31m-[m
+ src/App.tsx                       |   42 [32m+[m[31m-[m
+ src/components/AdminPanel.tsx     |   12 [32m+[m[31m-[m
+ tests/deployment-security.test.ts |   45 [32m+[m[31m-[m
+ 12 files changed, 126 insertions(+), 2566 deletions(-)

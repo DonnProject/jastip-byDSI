@@ -61,8 +61,10 @@ const escapeHtml = (value: unknown): string => {
 /**
  * Generate highly responsive, polished Pink & Slate brand HTML Email template
  */
-export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIPPED' | 'COMPLETED'): string {
-  const formattedPrice = Number(order.total_price).toLocaleString('id-ID');
+export type OrderNotificationType = 'create' | 'OFFER' | 'PAID' | 'SHIPPED' | 'COMPLETED';
+
+export function getEmailHtmlTemplate(order: any, type: OrderNotificationType): string {
+  const formattedPrice = Number(order.final_total ?? order.total_price).toLocaleString('id-ID');
   const safeCustomerName = escapeHtml(order.customer_name);
   const safeProduct = escapeHtml(order.product);
   const safeOrderCode = escapeHtml(order.order_code);
@@ -77,11 +79,17 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
   let badgeText = '';
 
   if (type === 'create') {
-    title = 'Reservasi Pre-Order Jastip byDSI Berhasil!';
+    title = 'Permintaan Jastip byDSI Diterima';
     heading = `Terima kasih, ${safeCustomerName}!`;
-    badgeText = 'Menunggu Pembayaran';
+    badgeText = 'Menunggu Konfirmasi Admin';
     badgeColor = '#d97706'; // amber-600
-    message = `Kami telah menerima alokasi reservasi pre-order premium Anda untuk <strong>${safeProduct}</strong>. Silakan selesaikan pembayaran untuk mengamankan kuota slot eksklusif Anda.`;
+    message = `Kami telah menerima permintaan jastip Anda untuk <strong>${safeProduct}</strong>. Admin akan memeriksa ketersediaan dan mengirimkan penawaran harga final.`;
+  } else if (type === 'OFFER') {
+    title = 'Penawaran Harga Jastip byDSI';
+    heading = `Penawaran untuk ${safeCustomerName}`;
+    badgeText = 'Menunggu Persetujuan';
+    badgeColor = '#2563eb';
+    message = `Admin telah membuat penawaran final sebesar <strong>Rp ${formattedPrice}</strong> untuk <strong>${safeProduct}</strong>. Silakan buka halaman tracking untuk menyetujui atau menolak penawaran.`;
   } else if (type === 'PAID') {
     title = 'Pembayaran Pesanan Terverifikasi - Jastip byDSI';
     heading = 'Pembayaran Berhasil Diverifikasi! 🎉';
@@ -229,7 +237,7 @@ export function getEmailHtmlTemplate(order: any, type: 'create' | 'PAID' | 'SHIP
  */
 export async function sendEmailNotification(
   order: any, 
-  type: 'create' | 'PAID' | 'SHIPPED' | 'COMPLETED'
+  type: OrderNotificationType
 ): Promise<boolean> {
   const emailTo = order.customer_email;
   if (!emailTo || !emailTo.trim()) {
@@ -289,7 +297,7 @@ export async function sendEmailNotification(
  */
 export async function sendWhatsAppNotification(
   order: any, 
-  type: 'create' | 'PAID' | 'SHIPPED' | 'COMPLETED'
+  type: OrderNotificationType
 ): Promise<boolean> {
   const token = process.env.WHATSAPP_TOKEN;
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -323,7 +331,8 @@ export async function sendWhatsAppNotification(
       // 1. Template-based notification (Required by Meta for initiating messages)
       // Variables: 1: Customer Name, 2: Order Code, 3: Product, 4: Status/Detail, 5: Price
       let statusText = '';
-      if (type === 'create') statusText = 'Menunggu Pembayaran';
+      if (type === 'create') statusText = 'Menunggu Konfirmasi Admin';
+      else if (type === 'OFFER') statusText = 'Penawaran Harga Menunggu Persetujuan';
       else if (type === 'PAID') statusText = 'Pembayaran Terverifikasi & Sedang Diproses';
       else if (type === 'SHIPPED') statusText = `Telah Dikirim (Resi: ${order.resi_number || '-'})`;
       else if (type === 'COMPLETED') statusText = 'Selesai & Diterima';
@@ -354,7 +363,9 @@ export async function sendWhatsAppNotification(
       // 2. Fallback text-based notification (Used for developer sandbox or quick testing)
       let bodyText = '';
       if (type === 'create') {
-        bodyText = `Halo *${order.customer_name}*! 🌸\n\nReservasi Pre-Order Jastip byDSI Anda berhasil dengan referensi: *${order.order_code}*.\n\n• Produk: ${order.product}\n• Jumlah: ${order.quantity} pcs\n• Tagihan: Rp ${formattedPrice}\n\nSilakan selesaikan pembayaran Anda ke ${PAYMENT_DETAILS.bankName} ${PAYMENT_DETAILS.accountNumber} a/n ${PAYMENT_DETAILS.accountName}.\n\n${trackingLink ? `Lacak pesanan: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
+        bodyText = `Halo *${order.customer_name}*! 🌸\n\nPermintaan jastip Anda diterima dengan referensi: *${order.order_code}*.\n\n• Produk: ${order.product}\n• Jumlah: ${order.quantity} pcs\n• Harga katalog hanya estimasi. Admin akan memeriksa ketersediaan dan mengirim penawaran final.\n\n${trackingLink ? `Lacak pesanan: ${trackingLink}` : 'Gunakan tautan pelacakan privat yang diberikan saat pemesanan.'}`;
+      } else if (type === 'OFFER') {
+        bodyText = `Halo *${order.customer_name}*! Penawaran final untuk pesanan *${order.order_code}* sudah tersedia sebesar Rp ${formattedPrice}. Silakan buka halaman tracking untuk menyetujui atau menolak penawaran. ${trackingLink}`;
       } else if (type === 'PAID') {
         bodyText = `Halo *${order.customer_name}*! 🎉\n\nPembayaran untuk pesanan *${order.order_code}* telah berhasil diverifikasi oleh Admin. Slot Anda sudah diamankan dan sedang diproses belanja. Terima kasih banyak!\n\n${trackingLink ? `Lacak: ${trackingLink}` : 'Gunakan token pelacakan privat yang diberikan saat pemesanan.'}`;
       } else if (type === 'SHIPPED') {
@@ -410,7 +421,7 @@ export async function sendWhatsAppNotification(
  */
 export async function triggerOrderNotifications(
   order: any,
-  type: 'create' | 'PAID' | 'SHIPPED' | 'COMPLETED'
+  type: OrderNotificationType
 ): Promise<void> {
   // Run notification sends in background so they do not block the API response
   Promise.allSettled([
