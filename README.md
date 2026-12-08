@@ -1,29 +1,54 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Jastip by DSI
 
-# Run and deploy your AI Studio app
+**Aplikasi web untuk mempermudah pengelolaan layanan jasa titip (jastip), mulai dari katalog produk, pemesanan, konfirmasi ketersediaan, pembayaran, hingga pengiriman.**
 
-This contains everything you need to run your app locally.
+## Tentang Project
 
-View your app in AI Studio: https://ai.studio/apps/2cddf1fa-4055-409a-aaa3-25a5d334613a
+Jastip by DSI merupakan aplikasi web yang dirancang untuk membantu admin mengelola layanan jasa titip dan mempermudah pelanggan melakukan pemesanan.
 
-## Run Locally
+Sistem ini menggunakan mekanisme konfirmasi pesanan oleh admin sebelum pelanggan melakukan pembayaran. Dengan demikian, pelanggan tidak langsung membayar berdasarkan informasi katalog yang belum tentu mencerminkan ketersediaan barang terkini.
 
 **Prerequisites:** Node.js 22 or newer (declared in `package.json` for deployment platforms).
+## Fitur Utama
 
-Vercel builds with `npm run build`. The Express application is bundled to `build/server.cjs` and explicitly included in the `/api/index.ts` function package; do not change the handler to import the unbundled root `server.ts`, which is not guaranteed to be present in Vercel's function filesystem.
+### Pelanggan
+- Melihat katalog produk.
+- Melihat informasi ketersediaan produk.
+- Memilih produk dan mengajukan pesanan.
+- Menerima penawaran harga dari admin.
+- Menyetujui atau menolak penawaran.
+- Mengunggah bukti pembayaran.
+- Memantau status pesanan.
 
+### Admin
+- Dashboard ringkasan pesanan.
+- Mengelola katalog produk.
+- Mengelola dan memeriksa pesanan.
+- Mengonfirmasi ketersediaan produk.
+- Menentukan harga akhir dan biaya tambahan.
+- Memverifikasi pembayaran.
+- Memperbarui status pesanan.
+- Mengelola informasi pengiriman.
 
 1. Install dependencies:
    `npm install`
 2. Set `GEMINI_API_KEY`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in [.env.local](.env.local). Supabase is the only runtime database; keep the service-role key server-only and never prefix it with `VITE_`. If Supabase is missing or unavailable, database-backed routes fail closed with HTTP 503.
 3. Run the app:
    `npm run dev`
+## Alur Pemesanan
 
-## Database and payment-receipt migration
+1. Pelanggan melihat katalog produk.
+2. Pelanggan memilih produk dan mengirim permintaan pesanan.
+3. Admin memeriksa ketersediaan produk.
+4. Admin mengirim penawaran harga kepada pelanggan.
+5. Pelanggan menyetujui atau menolak penawaran.
+6. Jika disetujui, pelanggan melakukan pembayaran.
+7. Admin memverifikasi pembayaran.
+8. Admin memproses pembelian dan pengemasan.
+9. Admin memperbarui informasi pengiriman.
+10. Pelanggan memantau pesanan hingga selesai.
 
-Before deploying the private receipt and tracking changes:
+### Informasi Ketersediaan Produk
 
 1. Take and verify a database backup and a Storage export. Do not remove the legacy `payment_receipt` column or its values during this migration.
 2. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server/Vercel environment. The service-role key bypasses RLS; keep it server-only and never prefix it with `VITE_`. Rotate any previously exposed/default admin passwords. Legacy admin rows using the deprecated static SHA-256 password must be rehashed by an operator before deployment; run `npm run admin:password -- <username>` locally to set a new password through a hidden terminal prompt. The account rows are retained.
@@ -36,18 +61,139 @@ Before deploying the private receipt and tracking changes:
 Supabase is the sole runtime database. Existing data from any retired database must be migrated into Supabase before deployment; the application does not read or synchronize legacy databases. The retained receipt migration script is a one-time Supabase Storage migration tool and is not imported by the production runtime.
 
 Tracking, receipt-upload, and admin-login limits use atomic shared counters in Supabase, keyed by a SHA-256 digest of the limiter key. No separate paid rate-limit service is required. If Supabase is unavailable, the protected routes fail closed with HTTP 503. Expired counter records are reset when next used, but old unused keys are not automatically purged; arrange periodic cleanup of expired rate-limit rows for long-lived deployments.
+| Status | Keterangan |
+|---|---|
+| Tersedia di Store | Produk tercatat tersedia di toko |
+| Perlu Konfirmasi | Ketersediaan perlu diperiksa admin |
+| Tidak Tersedia | Produk tidak dapat dipilih |
 
-The CSP keeps `unsafe-inline` for styles because the existing React UI uses dynamic inline style attributes and the print page uses Tailwind's runtime stylesheet. Inline scripts and event handlers are not allowed; print actions run from the same-origin `/print.js`. The Tailwind CDN is allowlisted as a specific script origin for the print view. Self-hosting compiled print CSS would allow removing the CDN script and inline-style exception. Configure image origins explicitly as comma-separated HTTPS origins in `CSP_IMAGE_ORIGINS` when products use other external hosts. Set `AI_STUDIO_PREVIEW=true` only when the deployment must be framed by `https://aistudio.google.com`; production otherwise permits same-origin framing only.
+Informasi katalog merupakan referensi awal, bukan jaminan ketersediaan barang.
 
-### Receipt migration backup and rollback
+## Status Pesanan
 
-- Before changing policies or migrating, pause receipt uploads, take a verified database backup and Storage export, and record the backup timestamp. Keep the original `payment_receipt` column/data and the exported objects unchanged until post-migration review is complete.
-- Run the SQL changes and receipt script in staging first. Compare eligible legacy-row counts with migrated plus skipped counts; inspect sample admin signed URLs and ensure anonymous reads still fail.
-- If application rollback is needed, redeploy the previous app version but **keep the bucket private and do not restore public-read policies**. The preserved legacy values remain available to a compatible recovery process. If rolling back only copied `receipts/legacy-*.{jpg,png,webp}` objects, first back up the order-to-object mapping, clear `payment_receipt_path` only for those exact migrated rows, verify no order points at those paths, then delete those copied objects. Do not clear paths for existing Storage URLs or later customer uploads.
-- If a database/storage restore is necessary, restore the verified paired backups in a maintenance window and verify row/object references before reopening uploads. Never delete original receipt values or make the bucket public as a rollback shortcut.
+Alur status pesanan:
 
-## Verification commands
+`Pending Confirmation` → `Awaiting Approval` → `Awaiting Payment` → `Payment Verification` → `Paid` → `Ordered` → `Packing` → `Shipped` → `Completed`
 
-- `npm test` runs focused order-token, public-data-shaping, and receipt-validation tests.
-- `npm run lint` checks TypeScript.
-- `npm run build` builds the frontend and standalone Express server bundle.
+Pesanan juga dapat dibatalkan sesuai kondisi dan kebijakan sistem.
+
+## Tech Stack
+
+- **Frontend:** React, TypeScript, Vite
+- **Backend:** Node.js, Express
+- **Database:** Supabase PostgreSQL
+- **Storage:** Supabase Storage
+- **Deployment:** Vercel
+
+## Persyaratan
+
+Sebelum menjalankan project, pastikan sudah tersedia:
+
+- Node.js
+- npm
+- Git
+- Akun Supabase untuk konfigurasi database dan storage
+
+## Instalasi Lokal
+
+Clone repository:
+
+```bash
+git clone https://github.com/DonnProject/jastip-byDSI.git
+```
+
+Masuk ke direktori project:
+
+```bash
+cd jastip-byDSI
+```
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Konfigurasikan environment variables berdasarkan `.env.example`.
+
+Jangan memasukkan nilai secret ke repository.
+
+Jalankan aplikasi menggunakan script development yang tersedia di `package.json`.
+
+## Environment Variables
+
+Aplikasi membutuhkan konfigurasi backend dan autentikasi admin.
+
+Variabel utama:
+
+| Variabel | Keterangan |
+|---|---|
+| `SUPABASE_URL` | URL project Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | Kredensial server untuk akses Supabase |
+| `JWT_SECRET` | Secret untuk autentikasi admin |
+
+**Penting:** `SUPABASE_SERVICE_ROLE_KEY` dan `JWT_SECRET` hanya boleh disimpan di environment server. Jangan pernah mengeksposnya melalui frontend atau repository publik.
+
+Gunakan `.env.example` sebagai referensi nama variabel dan format konfigurasi.
+
+## Database
+
+Project menggunakan Supabase PostgreSQL sebagai database utama.
+
+Supabase Storage digunakan untuk menyimpan file bukti pembayaran secara privat.
+
+Pastikan schema database, tabel, fungsi, dan kebijakan akses sudah sesuai dengan versi aplikasi sebelum menjalankan deployment.
+
+Jangan menganggap database sudah siap hanya dengan membuat project Supabase. Konfigurasi dan pengujian koneksi tetap diperlukan.
+
+## Testing dan Build
+
+Periksa kualitas TypeScript:
+
+```bash
+npm run lint
+```
+
+Jalankan automated tests:
+
+```bash
+npm test
+```
+
+Buat production build:
+
+```bash
+npm run build
+```
+
+Pastikan seluruh pemeriksaan berhasil sebelum melakukan deployment.
+
+## Deployment
+
+Project disiapkan untuk deployment melalui Vercel.
+
+Sebelum deployment:
+
+1. Hubungkan repository GitHub ke Vercel.
+2. Atur environment variables di pengaturan project Vercel.
+3. Pastikan Supabase URL dan kredensial server sudah benar.
+4. Pastikan konfigurasi database dan storage sudah siap.
+5. Jalankan deployment.
+6. Uji alur pelanggan dan admin pada lingkungan deployment.
+
+## Keamanan
+
+- Kredensial server tidak boleh diekspos ke frontend.
+- Bukti pembayaran menggunakan penyimpanan privat.
+- Autentikasi admin menggunakan JWT.
+- Aplikasi harus gagal dengan aman ketika konfigurasi database wajib tidak tersedia.
+- Jangan commit file `.env` atau kredensial asli.
+
+## Repository
+
+GitHub: https://github.com/DonnProject/jastip-byDSI
+
+---
+
+**Jastip by DSI**  
+*Developed by Dony*

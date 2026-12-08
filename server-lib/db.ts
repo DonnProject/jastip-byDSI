@@ -601,6 +601,7 @@ export async function getOrderByTrackingToken(trackingTokenHash: string): Promis
       .maybeSingle();
     if (error) throw new Error(`Supabase tracking lookup failed: ${error.message}`);
     return data ? (await attachOrderDetails([data]))[0] : null;
+    return data || null;
   }
 
   throw new Error('No persistent database is configured for order tracking.');
@@ -692,6 +693,25 @@ export async function countTrackingHistory(orderId: string, status: string): Pro
     return count || 0;
   }
   throw new Error('No persistent database is configured for tracking history.');
+}
+
+export async function updateOrderPaymentReceipt(id: string, paymentReceiptPath: string): Promise<any> {
+  assertPersistentDatabase();
+  if (isSupabaseEnabled && supabase) {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ payment_receipt_path: paymentReceiptPath })
+      .eq('id', id)
+      .eq('is_deleted', false)
+      .eq('status', 'Waiting for Payment')
+      .is('payment_receipt_path', null)
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error(`Supabase receipt reference update failed: ${error.message}`);
+    return data;
+  }
+
+  throw new Error('No persistent database is configured for payment receipt updates.');
 }
 
 export async function deleteOrder(id: string): Promise<boolean> {
